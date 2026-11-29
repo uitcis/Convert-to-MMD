@@ -66,6 +66,8 @@ def _patched(field, feature, features_, ctx):
             reasons.append("父子关系反了")
         if core._shadowed_by_main_bone(field, feature, features_):
             reasons.append("同父下有正牌骨")
+        if core.weight_gate_violated(field, feature, ctx):
+            reasons.append("无蒙皮权重或影响高度区间不重叠")
         if (core._category(field) != "finger"
                 and feature.name in (ctx.get("finger_roles") or {})):
             reasons.append("这是手指骨")

@@ -9,6 +9,7 @@ import re
 import bpy
 
 from . import mapping_core as core
+from . import merge_plan as core_plan
 
 FIELD_ORDER = core.FIELD_ORDER
 field_label = core.field_label
@@ -16,15 +17,20 @@ CONFIDENCE_THRESHOLD = core.CONFIDENCE_THRESHOLD
 MIN_CANDIDATE_SCORE = core.MIN_CANDIDATE_SCORE
 MIRROR_TOLERANCE = core.MIRROR_TOLERANCE
 
-# 供外部核对当前口径：原始贡献分 / 合计 1.20
+# 供外部核对当前口径：原始贡献分 / 合计 1.00。
+# 权重不贡献分数，只作否决条件（见 mapping_core.weight_gate_violated）。
 EVIDENCE_WEIGHTS = {
     "name": core.NAME_EXACT / core.RAW_TOTAL,
     "topology": core.TOPO_MAX / core.RAW_TOTAL,
     "geometry_side": core.SIDE_MAX / core.RAW_TOTAL,
     "geometry_height": core.HEIGHT_MAX / core.RAW_TOTAL,
     "geometry_direction": core.DIRECTION_MAX / core.RAW_TOTAL,
-    "weight_max": core.WEIGHT_MAX / core.RAW_TOTAL,
 }
+
+
+# 影响顶点的高度直方图：归一化高度 0~1 等分 64 桶（每桶 1.56% 身高）。
+# 权重门槛从桶里取 5%/95% 加权分位数，避免单个离群顶点决定边界。
+WEIGHT_HIST_BINS = 64
 
 
 class BoneFeature:
@@ -32,7 +38,7 @@ class BoneFeature:
 
     __slots__ = ("name", "head", "tail", "depth", "depth_pct", "children",
                  "child_count", "z_pct", "x", "length", "parent",
-                 "weight_sum", "weight_centroid")
+                 "weight_sum", "weight_centroid", "weight_hist", "weight_far")
 
     def __init__(self, bone, depth, max_depth, z_min, span, up_axis):
         self.name = bone.name
@@ -49,6 +55,10 @@ class BoneFeature:
         self.x = self.head.x
         self.weight_sum = 0.0
         self.weight_centroid = None
+        # 影响顶点的高度分布（归一化到 0~1 的加权直方图）：
+        # 权重门槛用它算加权分位数区间，避免单个离群顶点决定边界。
+        self.weight_hist = [0.0] * WEIGHT_HIST_BINS
+        self.weight_far = 0.0
 
 
 def _bound_meshes(armature):
@@ -65,8 +75,13 @@ def _bound_meshes(armature):
     return meshes
 
 
-def _collect_weight_stats(armature, features):
-    """按顶点组权重统计每根骨骼的权重和与权重质心（骨架局部空间）。"""
+def _collect_weight_stats(armature, features, z_min, span, up_axis):
+    """按顶点组权重统计每根骨骼的权重和、权重质心与影响高度直方图。
+
+    直方图把（骨架局部空间的）归一化高度划成 WEIGHT_HIST_BINS 个等宽桶，
+    桶内累加顶点权重；越出 0~1 的权重记入 weight_far，供权重门槛判断
+    「数据是否可信」。
+    """
     try:
         inv = armature.matrix_world.inverted()
     except (ValueError, RuntimeError):
@@ -86,6 +101,12 @@ def _collect_weight_stats(armature, features):
             if not vertex.groups:
                 continue
             co = matrix @ vertex.co
+            if span > 0:
+                z_norm = (co[up_axis] - z_min) / span
+                bin_index = int(z_norm * WEIGHT_HIST_BINS)
+            else:
+                bin_index = -1
+            in_range = 0 <= bin_index < WEIGHT_HIST_BINS
             for element in vertex.groups:
                 bone_name = group_to_bone.get(element.group)
                 if not bone_name or element.weight <= 1e-4:
@@ -96,6 +117,10 @@ def _collect_weight_stats(armature, features):
                     feature.weight_centroid = co.copy()
                 else:
                     feature.weight_centroid += co
+                if in_range:
+                    feature.weight_hist[bin_index] += element.weight
+                else:
+                    feature.weight_far += element.weight
 
 
 class _HeadOnly:
@@ -278,6 +303,25 @@ def _pick_up_axis(bones, from_pairs_only=False):
 detect_side_axis = core.detect_side_axis
 
 
+MERGE_SECONDARY_KEY = core_plan.SECONDARY_BONES_KEY
+
+
+def _frame_bones(armature, bones):
+    """身高/上轴标定用的骨骼集合。
+
+    合并进来的次骨架骨骼可能与主骨架在空间上错开（如 blue04 的第一
+    人称骨架整体低 1.64m），若一起参与标定，主骨架的高度会被拉长一倍，
+    归一化高度全部偏移。合并时把次骨架骨骼名记在骨架属性里，标定时
+    只用主骨架骨骼。
+    """
+    raw = armature.get(MERGE_SECONDARY_KEY) if hasattr(armature, "get") else None
+    if not isinstance(raw, str) or not raw:
+        return bones
+    secondary = {name for name in raw.split("\n") if name}
+    primary = [bone for bone in bones if bone.name not in secondary]
+    return primary if len(primary) >= 8 else bones
+
+
 def build_features(armature):
     """返回 (features, span, diagonal, z_min, up_axis)。"""
     bones = [b for b in armature.data.bones if b.name]
@@ -286,6 +330,7 @@ def build_features(armature):
              if not re.search(r"(_dummy_|_shadow_|\.L\.\d+$)", b.name)]
     if not bones:
         return {}, 0.0, 0.0, 0.0, 2
+    frame_bones = _frame_bones(armature, bones)
 
     max_depth = 0
     depth_map = {}
@@ -298,14 +343,14 @@ def build_features(armature):
         depth_map[bone.name] = depth
         max_depth = max(max_depth, depth)
 
-    up_axis = _pick_up_axis(bones, from_pairs_only=True)
+    up_axis = _pick_up_axis(frame_bones, from_pairs_only=True)
     if up_axis is None:
         # 配对证据不足（命名自由 / 服装子骨架 / 只有半身）：先试几何身体
         # 划分——腿的平均方向就是「上」，比「主链跨度最大」和「包围盒最大」
         # 这两条弱判据可靠。解析不出人形再退回原判据，保持原有行为。
-        geo = _geo_up_axis(bones)
-        up_axis = geo[0] if geo is not None else _pick_up_axis(bones)
-    up_values = [b.head_local[up_axis] for b in bones]
+        geo = _geo_up_axis(frame_bones)
+        up_axis = geo[0] if geo is not None else _pick_up_axis(frame_bones)
+    up_values = [b.head_local[up_axis] for b in frame_bones]
     z_min, z_max = min(up_values), max(up_values)
     span = z_max - z_min
 
@@ -314,7 +359,7 @@ def build_features(armature):
         features[bone.name] = BoneFeature(
             bone, depth_map[bone.name], max_depth, z_min, span, up_axis)
 
-    _collect_weight_stats(armature, features)
+    _collect_weight_stats(armature, features, z_min, span, up_axis)
     for feature in features.values():
         if feature.weight_centroid is not None and feature.weight_sum > 0:
             feature.weight_centroid = feature.weight_centroid / feature.weight_sum

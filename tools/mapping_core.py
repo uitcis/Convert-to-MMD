@@ -59,20 +59,22 @@ SIDE_BASE = 0.7
 SIDE_MAX = 0.15
 HEIGHT_MAX = 0.10
 DIRECTION_MAX = 0.10
-WEIGHT_MAX = 0.20
+# 权重不再贡献分数，只作否决条件（见 weight_gate_violated），原始分
+# 上限从 1.20 收回 1.00。阈值按「同样的原始分门槛」换算：新阈值 =
+# 旧阈值 × 1.20，判定严格程度不变（例如 0.55×1.20 = 0.66 原始分）。
 RAW_TOTAL = (NAME_EXACT + TOPO_MAX + SIDE_MAX + HEIGHT_MAX
-             + DIRECTION_MAX + WEIGHT_MAX)  # 1.20
+             + DIRECTION_MAX)  # 1.00
 
 EDIT_MIN_RATIO = 0.60      # 编辑距离低于此值不给分
-CONFIDENCE_THRESHOLD = 0.55
-MIN_CANDIDATE_SCORE = 0.35
-SPARE_CANDIDATE_SCORE = 0.15  # 兜底候选下限（仅用于回溯未选中时照填）
+CONFIDENCE_THRESHOLD = 0.66    # 原 0.55（原口径下 0.66 原始分）
+MIN_CANDIDATE_SCORE = 0.42     # 原 0.35
+SPARE_CANDIDATE_SCORE = 0.18   # 兜底候选下限（原 0.15）
 MIRROR_TOLERANCE = 0.08    # 左右镜像误差（相对身高）
-LOW_CONF_REPORT_SCORE = 0.45
-DERIVED_THRESHOLD = 0.50   # 拓扑派生骨（如胸親父级）的放宽阈值
+LOW_CONF_REPORT_SCORE = 0.54   # 原 0.45
+DERIVED_THRESHOLD = 0.60   # 拓扑派生骨（如上半身链）的放宽阈值（原 0.50）
 MAX_CANDIDATES = 6
 MAX_SEARCH_NODES = 200000
-FILL_BONUS = 0.15          # 回溯目标：鼓励填满字段而非只取高分
+FILL_BONUS = 0.18          # 回溯目标：鼓励填满字段（原 0.15）
 
 PRESET_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "presets"
@@ -178,10 +180,16 @@ AUTO_COMPLETE_FIELDS = frozenset(
 # 参与回溯会抢走真实骨——实测 upper_body4 曾抢走「左肩」，
 # 导致整条手臂链崩掉。改为只走推导：从 neck 沿父链回溯到 upper_body
 # 之间的中间骨依次填入。
+#
+# 胸親父级与左右胸同理：它们都是可选辅助骨，名字里的 chest 会与
+# 上半身2 争同一根脊柱骨（Spine1 / Chest），把推导卡死——
+# 实测 upper_body2 因此一直推不出来。改为不参与匹配、不占骨，
+# 胸親父级仍按主链推导（允许复用上半身链的骨），左右胸留空待手填。
 NO_AUTO_MATCH_FIELDS = frozenset(
-    f"upper_body{i}_bone" for i in (2, 3, 4, 5)
+    [f"upper_body{i}_bone" for i in (2, 3, 4, 5)]
+    + ["breast_parent_bone", "left_chest_bone", "right_chest_bone"]
 )
-PRIORITY_BONUS_MUST_MATCH = 0.15   # 无法补全的字段：保留价值奖励
+PRIORITY_BONUS_MUST_MATCH = 0.18   # 无法补全的字段：保留价值奖励（原 0.15）
 
 
 def field_priority(field):
@@ -325,8 +333,8 @@ def solve_stage_rank(field):
         return len(SOLVE_STAGE_ORDER)
 
 
-CORE_BONE_BONUS = 0.12        # 核心骨（MMD 必需，面板带 *）的目标加成
-SECOND_TIER_BONUS = 0.05      # 第二档（下半身）的目标加成
+CORE_BONE_BONUS = 0.144       # 核心骨（MMD 必需，面板带 *）的目标加成（原 0.12）
+SECOND_TIER_BONUS = 0.06      # 第二档（下半身）的目标加成（原 0.05）
 # 中心骨偏离身体中轴的容差（相对身高）。
 #
 # 实测三个模型的真实脊柱骨偏移只有 0.01~0.04%（170cm 身高约 0.2~0.7mm），
@@ -363,7 +371,10 @@ Z_BANDS = {
     "upper_body4_bone": (0.55, 0.88),
     "upper_body5_bone": (0.58, 0.90),
     "hip_bone": (0.26, 0.56),
-    "lower_body_bone": (0.24, 0.56),
+    # 骨盆骨的高度上限不能卡在 0.56：VRM/VRoid 系骨架（TestMiku）的 Hips
+    # 在 59.2% 身高处，卡 0.56 会把下半身的候选全部清空，骨盆骨反而被
+    # センター 捡走，两个模型的「下半身/センター」结果恰好相反。
+    "lower_body_bone": (0.24, 0.65),
     "control_center_bone": (0.20, 0.80),
     "all_parents_bone": (0.00, 1.00),
     "center_bone": (0.20, 0.80),
@@ -706,25 +717,360 @@ def _band_score(band, value):
     return math.exp(-((distance / 0.12) ** 2))
 
 
+def _median(values):
+    """中位数（取中间值，偶数长度取两中值平均）。"""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) * 0.5
+
+
+# 镜像配对容差：相对身高。左右对称骨本来就会精确重合，取 5% 足以
+# 容纳轻微姿态不对称，又不会把相邻骨（指节间距 ~1%）配错。
+MIRROR_PAIR_RATIO = 0.05
+
+
+# 五线结构：一条脊柱 + 两条手臂 + 两条腿。左右由侧轴 X 符号决定
+# （正半轴 = 左），不再依赖命名；命名只在同一条线内部区分腕/上臂、
+# 食指/中指这类具体字段。
+FIVE_LINE_MIN_BRANCH = 0.02   # 分叉骨相对中轴的侧向偏移下限（占身高）
+FIVE_LINE_MIN_SIZE = 2        # 一条肢体链至少几根骨
+FIVE_LINE_MIN_LENGTH = 0.05   # 肢体链最短长度（占身高），过滤碎发/装饰
+
+
+def _subtree_nodes(features, root):
+    """子树内全部骨名（含根），按广度优先。"""
+    nodes = [root]
+    seen = {root}
+    index = 0
+    while index < len(nodes):
+        current = nodes[index]
+        index += 1
+        for child in features[current].children:
+            if child in features and child not in seen:
+                seen.add(child)
+                nodes.append(child)
+    return nodes
+
+
+def _subtree_size(features, root):
+    return len(_subtree_nodes(features, root))
+
+
+def _trace_limb_line(features, root):
+    """从肢体根骨沿唯一子骨向下走，遇分叉（手/脚的多指）即停。"""
+    line = [root]
+    current = root
+    while True:
+        children = [child for child in features[current].children
+                    if child in features and child not in line]
+        if len(children) != 1:
+            break
+        current = children[0]
+        line.append(current)
+    return line
+
+
+def _line_length(features, line):
+    return sum(max(features[name].length, 0.0) for name in line)
+
+
+def _joint_index(features, line):
+    """肘/膝：取方向转折最大的关节；全直时取相邻长度比最大处。"""
+    if len(line) < 3:
+        return None
+    best_turn = -1.0
+    best_ratio = -1.0
+    turn_index = 1
+    ratio_index = 1
+    for index in range(1, len(line) - 1):
+        prev = features[line[index - 1]].head
+        current = features[line[index]].head
+        nxt = features[line[index + 1]].head
+        first = tuple(current[axis] - prev[axis] for axis in range(3))
+        second = tuple(nxt[axis] - current[axis] for axis in range(3))
+        first_len = sum(value * value for value in first) ** 0.5
+        second_len = sum(value * value for value in second) ** 0.5
+        if first_len <= 1e-9 or second_len <= 1e-9:
+            continue
+        cos = sum(first[axis] * second[axis] for axis in range(3))
+        cos /= first_len * second_len
+        turn = 1.0 - max(-1.0, min(1.0, cos))
+        if turn > best_turn:
+            best_turn = turn
+            turn_index = index
+        ratio = max(first_len, second_len) / max(1e-9, min(first_len, second_len))
+        if ratio > best_ratio:
+            best_ratio = ratio
+            ratio_index = index
+    # 转折不明显（直臂/直腿）时退回长度比分界
+    return turn_index if best_turn > 0.02 else ratio_index
+
+
+def _mirror_pairs_in_subtrees(features, left_root, right_root,
+                              side_axis, midline, tolerance):
+    """左右肢体子树内按镜像最近邻一对一配对（覆盖手指/脚趾）。"""
+    left_nodes = _subtree_nodes(features, left_root)
+    right_nodes = _subtree_nodes(features, right_root)
+    pairs = []
+    used = set()
+    tolerance_sq = tolerance * tolerance
+    for left_name in left_nodes:
+        point = features[left_name].head
+        mirrored = tuple(2.0 * midline - point[side_axis]
+                         if axis == side_axis else point[axis]
+                         for axis in range(3))
+        best_name = None
+        best_distance = None
+        for right_name in right_nodes:
+            if right_name in used:
+                continue
+            other = features[right_name].head
+            distance = sum((other[axis] - mirrored[axis]) ** 2
+                           for axis in range(3))
+            if best_distance is None or distance < best_distance:
+                best_distance = distance
+                best_name = right_name
+        if best_name is not None and best_distance <= tolerance_sq:
+            pairs.append((left_name, best_name))
+            used.add(best_name)
+    return pairs
+
+
+def detect_five_lines(features, up_axis=2, side_axis=0):
+    """把骨架解析成「脊柱 + 双臂 + 双腿」五条线。
+
+    步骤：
+    1. 沿上轴找最长主链当脊柱（从低到高），中线取脊柱骨头部侧轴中位数；
+    2. 在脊柱上找分叉：上部分出的一对侧向链是手臂，下部向下张开的一对
+       是腿；同一分叉上多于两对、或太短、或子树太小的链按裙摆/头发/
+       披风过滤，只保留子树最大的那一对；
+    3. 线内按距分叉点远近排序，肘/膝取方向转折最大（全直时取长度比
+       最大）的关节；
+    4. 左右按相对中线的 X 符号确定（正半轴 = 左），不看命名。
+
+    Returns:
+        dict: spine / midline / arms / legs / shoulder_node / pelvis_node /
+              elbows / knees / pairs / ignored / error / symmetric / score
+    """
+    result = {
+        "spine": [], "midline": 0.0, "arms": {}, "legs": {},
+        "shoulder_node": None, "pelvis_node": None,
+        "elbows": {}, "knees": {}, "pairs": [], "ignored": [],
+        "span": 0.0, "error": 0.0, "symmetric": False, "score": 0.0,
+        "arm_roots": None, "leg_roots": None,
+    }
+    if not features:
+        return result
+    spine = _ordered_spine(features, up_axis, side_axis)
+    if not spine:
+        return result
+    spine_set = set(spine)
+    up_values = [feature.head[up_axis] for feature in features.values()]
+    z_low, z_high = min(up_values), max(up_values)
+    span = max(z_high - z_low, 1e-9)
+    midline = _median([features[name].head[side_axis] for name in spine])
+    result.update(spine=spine, midline=midline, span=span)
+
+    arm_candidates = []
+    leg_candidates = []
+    for node in spine:
+        height = (features[node].head[up_axis] - z_low) / span
+        branches = []
+        for child in features[node].children:
+            if child not in features or child in spine_set:
+                continue
+            offset = features[child].head[side_axis] - midline
+            rise = (features[child].head[up_axis]
+                    - features[node].head[up_axis]) / span
+            if abs(offset) < FIVE_LINE_MIN_BRANCH * span:
+                continue
+            if _subtree_size(features, child) < FIVE_LINE_MIN_SIZE:
+                continue
+            line = _trace_limb_line(features, child)
+            if _line_length(features, line) < FIVE_LINE_MIN_LENGTH * span:
+                continue
+            branches.append({"name": child, "offset": offset, "rise": rise,
+                             "size": _subtree_size(features, child),
+                             "length": _line_length(features, line)})
+        positive = [branch for branch in branches if branch["offset"] > 0]
+        negative = [branch for branch in branches if branch["offset"] < 0]
+        if not positive or not negative:
+            continue
+
+        def best_pair(left_items, right_items):
+            return max(((left, right) for left in left_items
+                        for right in right_items),
+                       key=lambda pair: (pair[0]["size"] + pair[1]["size"],
+                                         pair[0]["length"] + pair[1]["length"]))
+
+        if height >= 0.55:
+            arm_candidates.append((best_pair(positive, negative), node))
+        if (height <= 0.60
+                and any(branch["rise"] < 0 for branch in positive)
+                and any(branch["rise"] < 0 for branch in negative)):
+            leg_candidates.append((best_pair(positive, negative), node))
+
+    selected = []
+    if arm_candidates:
+        pair, node = max(arm_candidates,
+                         key=lambda item: (item[0][0]["size"] + item[0][1]["size"],
+                                           item[0][0]["length"] + item[0][1]["length"]))
+        result["shoulder_node"] = node
+        result["arm_roots"] = (pair[0]["name"], pair[1]["name"])
+        result["arms"] = {
+            "left": _trace_limb_line(features, pair[0]["name"]),
+            "right": _trace_limb_line(features, pair[1]["name"]),
+        }
+        selected.extend(result["arm_roots"])
+    if leg_candidates:
+        leg_candidates = [(pair, node) for pair, node in leg_candidates
+                          if pair[0]["name"] not in selected
+                          and pair[1]["name"] not in selected]
+        if leg_candidates:
+            pair, node = max(leg_candidates,
+                             key=lambda item: (item[0][0]["size"] + item[0][1]["size"],
+                                               item[0][0]["length"] + item[0][1]["length"]))
+            result["pelvis_node"] = node
+            result["leg_roots"] = (pair[0]["name"], pair[1]["name"])
+            result["legs"] = {
+                "left": _trace_limb_line(features, pair[0]["name"]),
+                "right": _trace_limb_line(features, pair[1]["name"]),
+            }
+            selected.extend(result["leg_roots"])
+
+    # 未选中的分叉全部记为附加链（裙摆/头发/披风/饰品），不参与左右判定
+    all_roots = set()
+    for node in spine:
+        for child in features[node].children:
+            if child in features and child not in spine_set:
+                all_roots.add(child)
+    result["ignored"] = sorted(all_roots - set(selected))
+
+    tolerance = MIRROR_PAIR_RATIO * span
+    for side in ("left", "right"):
+        line = result["arms"].get(side)
+        if line:
+            index = _joint_index(features, line)
+            if index is not None:
+                result["elbows"][side] = line[index]
+        line = result["legs"].get(side)
+        if line:
+            index = _joint_index(features, line)
+            if index is not None:
+                result["knees"][side] = line[index]
+
+    pairs = []
+    if result["arm_roots"]:
+        pairs.extend(_mirror_pairs_in_subtrees(
+            features, result["arm_roots"][0], result["arm_roots"][1],
+            side_axis, midline, tolerance))
+    if result["leg_roots"]:
+        pairs.extend(_mirror_pairs_in_subtrees(
+            features, result["leg_roots"][0], result["leg_roots"][1],
+            side_axis, midline, tolerance))
+    # 线内对应节（肩/上臂/腕、大腿/小腿/脚）按顺序配对：姿态不对称
+    # （举单手）时位置差很大，这里仍有配对，才能量出真实镜像误差。
+    line_pairs = []
+    for group in (result["arms"], result["legs"]):
+        if not group:
+            continue
+        left_line = group.get("left") or []
+        right_line = group.get("right") or []
+        for index in range(min(len(left_line), len(right_line))):
+            line_pairs.append((left_line[index], right_line[index]))
+    pair_names = {name for pair in pairs for name in pair}
+    for pair in line_pairs:
+        if pair[0] not in pair_names and pair[1] not in pair_names:
+            pairs.append(pair)
+            pair_names.update(pair)
+
+    worst = 0.0
+    for left_name, right_name in pairs:
+        a = features[left_name].head
+        b = features[right_name].head
+        error = abs((a[side_axis] - midline) + (b[side_axis] - midline))
+        for axis in range(3):
+            if axis != side_axis:
+                error += 0.5 * abs(a[axis] - b[axis])
+        worst = max(worst, error / span)
+    arms_ok = len(result["arms"]) == 2
+    legs_ok = len(result["legs"]) == 2
+    result.update({
+        "pairs": pairs,
+        "error": worst,
+        "score": (2 if arms_ok else 0) + (2 if legs_ok else 0),
+        "symmetric": (arms_ok and legs_ok and len(pairs) >= 3
+                      and worst <= MIRROR_TOLERANCE),
+    })
+    return result
+
+
+def _ordered_spine(features, up_axis, side_axis=0):
+    """沿上轴从低到高最长的根到叶主链（脊柱）。
+
+    评分 = 上轴净升高 − 0.5×侧向漂移 + 微小长度奖励。只看「最高子骨」
+    会被举起的单臂劫持（举起的手比头还高），加入侧向漂移惩罚后，脊柱
+    因为贴着中轴、升高最多而胜出；裙摆/尾巴向下（净升高为负）或横向
+    甩开的链自动落选。
+    """
+    roots = [name for name, feature in features.items()
+             if not feature.parent or feature.parent not in features]
+    if not roots:
+        return []
+    best_path = []
+    best_score = None
+    stack = [(root, [root]) for root in roots]
+    while stack:
+        node, path = stack.pop()
+        children = [child for child in features[node].children if child in features]
+        if children:
+            for child in children:
+                stack.append((child, path + [child]))
+            continue
+        start = features[path[0]].head
+        end = features[path[-1]].head
+        rise = end[up_axis] - start[up_axis]
+        lateral = abs(end[side_axis] - start[side_axis])
+        score = rise - 0.5 * lateral + 0.01 * len(path)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_path = path
+    return best_path
+
+
 def detect_side_axis(features, up_axis=None):
-    """用成对左右骨的实际坐标差推断左右轴，避免硬编码 X。
+    """用五线结构（脊柱分出两臂/两腿）推断左右轴。
 
-    配对统一走 _named_side_pairs——它支持前缀（LeftArm）、中间
-    （Bip001-L-Finger0）、后缀（arm.L / arm_L / G Clavicle L）、
-    单词式（arm left elbow）与单字母驼峰（lFoot）五类写法。
+    配对优先来自结构解析：哪个轴能把骨架分成「脊柱 + 两臂 + 两腿」，
+    且左右链一一配对最多，哪个就是侧轴——不依赖命名。解析不出四肢
+    （骨数很少、纯单侧道具）时才回退到命名配对的实际坐标差。
 
-    两条约束：
-    ① 侧轴不与高度轴争：配对证据足够时**不排除任何轴**。左右骨
-       一定在侧轴上分开得最远，这是比「先判高度轴再排除它」更硬的
-       证据——后者一旦高度轴判错，侧轴必然跟着错（leviathan 实测
-       up=X、side=X，两者互锁）。
-    ② 配对太少时不足为证。tsukushi 主骨架 239 根骨曾只配出 2 对
-       （骨名 "breast left l" 这种左右混写），差异最大的轴恰好是 Y，
-       侧轴被judged成 Y——整副骨架左右全反。配对数量低于骨骼数的 2%
-       时改用分布跨度更大的垂直轴（T/A-pose 下臂展 > 体厚）。
+    回退分支保留两条老约束：
+    ① 侧轴不与高度轴争：配对证据足够时不排除任何轴——左右骨一定在
+       侧轴上分开得最远，比「先判高度轴再排除它」更硬；
+    ② 配对太少（低于骨骼数 2%）时不足为证，改用分布跨度更大的轴。
 
     up_axis 只在回退分支用于排除同轴；优先判 side 的调用方可不传。
     """
+    # 五线结构优先：能把骨架解析成「脊柱 + 两臂 + 两腿」、且左右链
+    # 配对最多的轴就是侧轴。命名配对只在结构退化（骨数太少、没有四肢）
+    # 时兜底。
+    if features and up_axis is not None:
+        candidates = []
+        for axis in range(3):
+            if axis == up_axis:
+                continue
+            lines = detect_five_lines(features, up_axis, axis)
+            candidates.append((lines["score"], len(lines["pairs"]),
+                               len(lines["spine"]), -lines["error"], axis))
+        if candidates:
+            score, _pairs, _spine, _neg_error, axis = max(candidates)
+            if score >= 2:
+                return axis
     others = [axis for axis in range(3) if axis != up_axis]
     pairs = [(features[left_name].head, features[right_name].head)
              for left_name, right_name in _named_side_pairs(
@@ -1490,41 +1836,31 @@ def classify_skeleton(features, span, side_axis=None, up_axis=2, spine=None):
 
 
 def detect_left_positive(features, side_axis):
-    """左侧落在侧轴的正半轴还是负半轴。
+    """左 = 侧轴正半轴（X 符号），五线结构下不再看命名。
 
-    由命名配对骨的实际坐标决定，不硬编码「左 = 正半轴」：模型朝向不同
-    （面朝 +Y 的导出）或作者按角色视角命名时，左侧在负半轴——硬编码会
-    让整副骨架左右全反（Lotus / leviathan / tsukushi 实测）。配对不足时
-    回退 True，即传统 Blender / XPS 约定。
-
-    单独成函数是为了可测：这段逻辑曾经因为一次编辑把 `try:` 拼进了
-    注释行末尾，整段被并进上一个 except 分支，于是分类正常返回时
-    `left_positive` 从未被设置、一直走默认值——侧向符号静默失效。
+    五线解析把两条手臂/腿按相对中线的 X 符号分成左右：正半轴一律
+    记作左侧，这是 Blender / MMD 的通行朝向约定（角色面向 -Y）。
+    单侧、无脊柱等退化骨架也照此约定，避免「按名字判左右」在命名
+    混乱时把整副骨架判反。
     """
-    pairs = [(features[left_name].head[side_axis],
-              features[right_name].head[side_axis])
-             for left_name, right_name in _named_side_pairs(
-                 features, include_middle=True)
-             if left_name in features and right_name in features]
-    if not pairs:
-        return True
-    left_mean = sum(left for left, _right in pairs) / len(pairs)
-    right_mean = sum(right for _left, right in pairs) / len(pairs)
-    return left_mean >= right_mean
+    return True
 
 
-def detect_midline(features, side_axis=None):
-    """估计身体中轴在侧轴上的位置。
+def detect_midline(features, side_axis=None, up_axis=2):
+    """身体中轴：五线解析里脊柱骨头部侧坐标的中位数。
 
-    用命名成对的左右骨的中点求均值——比「侧向跨度的中点」稳：
-    不对称骨架（举起一只手、侧身）里跨度中点会明显偏移。
-    没有配对骨时回退到侧向跨度的中点。
+    脊柱是「脊柱 + 双臂 + 双腿」的主干，取它的分叉以上部分不会被
+    单侧头发/裙摆/武器拉偏，也不需要左右命名。解析不出完整五线时
+    依次回退命名配对中点、侧向跨度中点（兼容骨数很少的测试/碎片）。
     """
     if not features:
         return 0.0
     if side_axis is None:
         side_axis = 0
-    pairs = _named_side_pairs(features)
+    lines = detect_five_lines(features, up_axis, side_axis)
+    if lines["spine"] and lines["score"] >= 2:
+        return lines["midline"]
+    pairs = _named_side_pairs(features, include_middle=True)
     if pairs:
         midpoints = []
         for left_name, right_name in pairs:
@@ -1532,34 +1868,34 @@ def detect_midline(features, side_axis=None):
             b = features[right_name].head[side_axis]
             midpoints.append((a + b) * 0.5)
         if midpoints:
-            return sum(midpoints) / len(midpoints)
+            return _median(midpoints)
     values = sorted(feature.head[side_axis] for feature in features.values())
     return (values[0] + values[-1]) * 0.5 if values else 0.0
 
 
 def detect_symmetry(features, span, side_axis=None, up_axis=2):
-    """判断骨架本身是否左右对称，返回 (是否对称, 最大配对误差)。
+    """判断骨架左右是否对称，返回 (是否对称, 最大配对误差)。
 
-    非对称骨架（举单手、侧身、左右骨骼数量不同）不能套用镜像约束：
-    此时左右对应骨本就不该对称，用镜像误差否决候选会错杀正确配对。
-
-    判据：统计命名成对的左右骨的镜像误差，只要**存在一对**超过
-    镜像容差，就判定骨架非对称——只要有一处明显不对称，整个骨架
-    就不能用镜像硬约束。中位数会掩盖这种局部不对称，故不用。
+    五线解析给出两臂/两腿后，左右线内按顺序一一配对：姿态不对称
+    （举单手）时对应骨位置差很大，误差自然超过容差，不依赖命名。
+    解析不出完整五线时回退命名配对（老行为），配对太少则保守禁用。
     """
     if not features or span <= 0:
         return True, 0.0
-    pairs = _named_side_pairs(features)
-    if len(pairs) < 3:
-        # 配对太少，无法判定；保守起见不启用镜像约束
-        return False, 0.0
     if side_axis is None:
         side_axis = 0
+    lines = detect_five_lines(features, up_axis, side_axis)
+    if lines["score"] >= 2 and lines["pairs"]:
+        return lines["symmetric"], lines["error"]
+    pairs = _named_side_pairs(features)
+    if len(pairs) < 3:
+        return False, 0.0
+    midline = detect_midline(features, side_axis, up_axis)
     worst = 0.0
     for left_name, right_name in pairs:
         a = features[left_name].head
         b = features[right_name].head
-        error = abs(a[side_axis] + b[side_axis])
+        error = abs((a[side_axis] - midline) + (b[side_axis] - midline))
         for axis in range(3):
             if axis != side_axis:
                 error += 0.5 * abs(a[axis] - b[axis])
@@ -2611,29 +2947,77 @@ def geometry_contributions(field, feature, features, ctx):
     return parts, "、".join(reasons)
 
 
-def weight_contribution(field, feature, features, ctx):
-    """权重证据：影响区域落在预期部位；手指/脚趾加权更高。"""
-    if feature.weight_sum <= 0 or feature.weight_centroid is None:
-        return 0.0, "无蒙皮权重"
-    centroid = feature.weight_centroid
-    diagonal = ctx["diagonal"]
-    span = ctx["span"]
-    proximity = math.exp(-((_vlen(_vsub(centroid, feature.head))
-                            / (0.25 * diagonal)) ** 2)) if diagonal > 0 else 0.8
-    centroid_z = ((centroid[ctx["up_axis"]] - ctx["z_min"]) / span) if span > 0 else 0.5
-    region = _band_score(Z_BANDS.get(field), centroid_z)
+# 权重证据：只作否决条件，不贡献分数。
+#
+# 口径是「该骨影响的顶点高度区间」与「字段高度带」的重叠：
+#   · 区间用 5% / 95% 加权分位数，避免个别离群顶点决定边界；
+#   · 覆盖率 = 重叠长度 / 影响区间长度，低于 30% 视为「明显不重叠」而否决；
+#   · 影响高度大多越出骨架自身范围（超过一半权重落在 0~1 之外）时，
+#     说明权重数据不可信（离群顶点、网格与骨架单位不一致），不作否决。
+WEIGHT_QUANTILE_LOW = 0.05
+WEIGHT_QUANTILE_HIGH = 0.95
+WEIGHT_OVERLAP_MIN = 0.30
 
-    category = _category(field)
-    if category in ("finger", "toe"):
-        cap = WEIGHT_MAX
-    elif category in ("eye", "chest"):
-        cap = 0.10
-    elif category in ("root", "control"):
-        cap = 0.05
-    else:
-        cap = 0.12
-    base = 0.5 * proximity + 0.5 * region
-    return cap * base, f"权重质心匹配 {base:.2f}"
+# 控制器字段不受权重门槛约束：MMD 里这些是不带蒙皮的控制骨。
+WEIGHT_GATE_EXEMPT_FIELDS = frozenset((
+    "all_parents_bone", "center_bone", "groove_bone", "control_center_bone",
+))
+
+
+def weight_height_interval(feature):
+    """该骨影响顶点的高度区间（加权 5%~95% 分位数），取不到返回 None。"""
+    hist = getattr(feature, "weight_hist", None)
+    if not hist:
+        return None
+    total = sum(hist)
+    far = getattr(feature, "weight_far", 0.0)
+    if total <= 0 or far > total:
+        return None
+    bins = len(hist)
+    low_target = total * WEIGHT_QUANTILE_LOW
+    high_target = total * WEIGHT_QUANTILE_HIGH
+    acc = 0.0
+    low_bin = 0
+    high_bin = bins - 1
+    low_done = False
+    for index, weight in enumerate(hist):
+        acc += weight
+        if not low_done and acc >= low_target:
+            low_bin = index
+            low_done = True
+        if acc >= high_target:
+            high_bin = index
+            break
+    return (low_bin / bins, (high_bin + 1) / bins)
+
+
+def weight_gate_violated(field, feature, ctx):
+    """权重门槛是否否决该候选（权重只作判断条件，不贡献分数）。
+
+    ① 没有蒙皮权重的骨不能竞争主骨字段。控制器字段除外——MMD 的
+       全ての親 / センター / グルーブ / 操作中心本来就是不带蒙皮的控制骨。
+       整套骨架都没有任何蒙皮（纯 rig、单元测试）时这条无从判断，不作否决。
+    ② 该骨影响顶点的高度区间与字段高度带明显不重叠时否决：区间取
+       加权 5%/95% 分位数，覆盖率低于 WEIGHT_OVERLAP_MIN 即否决。
+    """
+    if field in NO_AUTO_MATCH_FIELDS or field in WEIGHT_GATE_EXEMPT_FIELDS:
+        return False
+    if not ctx.get("has_skin_weights"):
+        return False
+    if feature.weight_sum <= 0:
+        return True
+    band = Z_BANDS.get(field)
+    interval = weight_height_interval(feature)
+    if not band or interval is None:
+        return False
+    low, high = band
+    interval_low, interval_high = interval
+    width = interval_high - interval_low
+    if width <= 0:
+        return False
+    overlap = min(high, interval_high) - max(low, interval_low)
+    coverage = max(0.0, overlap) / width
+    return coverage < WEIGHT_OVERLAP_MIN
 
 
 def score_candidate(field, feature, features, ctx):
@@ -2688,6 +3072,11 @@ def score_candidate(field, feature, features, ctx):
             low, high = band
             if not (low <= feature.z_pct <= high):
                 return None
+        # 上半身必须落在脊柱链的「底部一截」：父链上已经有脊柱/胸腔骨
+        # 的候选其实是 上半身2~5 的位置，不能顶替上半身。
+        if field == "upper_body_bone" and _spine_ancestor_conflict(
+                feature, features, spine_chain):
+            return None
     if category in ("torso", "center", "hip"):
         torso_domain = ctx.get("torso_domain")
         if torso_domain and feature.name not in torso_domain:
@@ -2723,6 +3112,9 @@ def score_candidate(field, feature, features, ctx):
     # 同父下有正牌主骨时，辅助骨让位
     if _shadowed_by_main_bone(field, feature, features):
         return None
+    # 权重只作门槛：无蒙皮不能竞争主骨字段，质心明显越界则否决
+    if weight_gate_violated(field, feature, ctx):
+        return None
 
     name_raw, name_reason = name_contribution(field, feature.name, ctx["stats"])
     # 语义字段缺少命名证据时，单靠高度带会命中头发、脚趾等无关骨骼。
@@ -2739,12 +3131,11 @@ def score_candidate(field, feature, features, ctx):
     if geo_parts is None:
         # 几何推断判定该骨的手指身份与字段冲突，排除此候选
         return None
-    weight_raw, weight_reason = weight_contribution(field, feature, features, ctx)
 
-    parts = {"name": name_raw, "topology": topo_raw, **geo_parts, "weight": weight_raw}
+    parts = {"name": name_raw, "topology": topo_raw, **geo_parts}
     raw = sum(parts.values())
     score = raw / RAW_TOTAL
-    reason = "；".join(r for r in (name_reason, topo_reason, geo_reason, weight_reason) if r)
+    reason = "；".join(r for r in (name_reason, topo_reason, geo_reason) if r)
     return {
         "field": field,
         "bone": feature.name,
@@ -3054,6 +3445,36 @@ def _is_torso_semantic(bone_name):
     return any(token in lower for token in _TORSO_SEMANTIC_TOKENS)
 
 
+# 判「上半身的父链上还有没有脊柱/胸腔骨」时用的词表。
+# 刻意不收 "body"：XPS 系骨架常有一根叫 Body 的根骨，收进来会把
+# 任何候选都误杀，上半身整列空掉。
+_SPINE_ANCESTOR_TOKENS = ("spine", "chest", "torso", "ribcage", "sternum",
+                          "上半身", "胸", "背")
+
+
+def _spine_ancestor_conflict(feature, features, spine_chain=None):
+    """上半身候选的父链上是否已有脊柱/胸腔骨。
+
+    MMD 的「上半身」是脊柱链最下面一节，父链上只能是骨盆/腰这类
+    非胸腔骨。Mixamo 的 Spine1 头上还有 Spine，说明它已经是 上半身2
+    的位置——bac4365 里两者只差权重证据 0.005（Spine1 0.755 /
+    Spine 0.750），没有这条约束时上半身会被顶上去一节。
+    """
+    parent = feature.parent
+    while parent:
+        ancestor = features.get(parent)
+        if ancestor is None:
+            break
+        if spine_chain and ancestor.name not in spine_chain:
+            parent = ancestor.parent
+            continue
+        if any(token in ancestor.name.lower()
+               for token in _SPINE_ANCESTOR_TOKENS):
+            return True
+        parent = ancestor.parent
+    return False
+
+
 def _post_complete(assignments, candidates, field_order, features, ctx):
     """回溯后的确定性补全：主链、上半身链、胸部父骨。"""
     used = {c["bone"] for c in assignments.values()}
@@ -3113,42 +3534,44 @@ def _post_complete(assignments, candidates, field_order, features, ctx):
             assignments[field] = candidate
             used.add(bone_name)
 
-    if "breast_parent_bone" not in assignments:
-        anchor = None
-        for field in ("upper_body2_bone", "left_chest_bone", "upper_body_bone"):
-            if field in assignments:
-                anchor = assignments[field]["bone"]
-                break
-        if anchor and anchor in features:
-            current = features[anchor].parent
-            best = None
-            best_free = None
-            while current:
-                # 胸親是辅助骨：MMD 标准骨架里它常与「上半身/上半身2」共用
-                # 同一根骨（Mixamo 的 Spine/Chest 就是这种情况），因此允许
-                # 复用主链已占用的骨骼，只要求拓扑上位于锚点的父链。
-                candidate = score_candidate("breast_parent_bone", features[current],
-                                            features, ctx)
-                if candidate:
-                    if current not in used:
-                        if best_free is None or candidate["score"] > best_free["score"]:
-                            best_free = candidate
-                    elif best is None or candidate["score"] > best["score"]:
-                        best = candidate
-                current = features[current].parent if current in features else None
-            # 优先用未被占用的骨，避免与上半身2 等字段指向同一根骨；
-            # 实在没有才复用（Mixamo 骨架的常态）。
-            chosen = best_free or best
-            # 辅助骨用略低的派生阈值，避免 0.54 这种边界分把明显的骨留空
-            if chosen and chosen["score"] >= DERIVED_THRESHOLD:
-                chosen["derived"] = "chest_parent_chain"
-                assignments["breast_parent_bone"] = chosen
+    # 胸親父级不再自动填写：它始终留空、不占骨（面板控件保留，供手填）。
 
     # 最后用相对位置校正中心骨的高度序
     try:
         _refine_center_by_height(assignments, candidates, features, ctx)
     except Exception:
         pass
+
+
+def _demote_center(assignments, features, ctx):
+    """センター 的落点修正：骨盆骨归下半身，且不能落在上半身之上。
+
+    MMD 的 センター 是躯干控制器的根，解剖上在骨盆、是 上半身 的祖先。
+    实测两套骨架的争抢结果相反——Mixamo 下半身=Hips、センター 空，
+    TestMiku センター=Hips、下半身 空。这里显式固定「下半身优先」，
+    控制器让位后留空并提示，由用户手填。
+
+    返回被让位的 (field, reason)；没有改动时返回 None。
+    """
+    center = assignments.get("center_bone")
+    if center is None:
+        return None
+    bone = center["bone"]
+    feature = features.get(bone)
+    if feature is None:
+        return None
+    if "lower_body_bone" not in assignments:
+        candidate = score_candidate("lower_body_bone", feature, features, ctx)
+        if (candidate is not None
+                and chain_ok("lower_body_bone", bone, assignments, features, ctx)):
+            assignments["lower_body_bone"] = candidate
+            assignments.pop("center_bone", None)
+            return ("center_bone", "让位给下半身（骨盆骨归下半身）")
+    upper = assignments.get("upper_body_bone")
+    if upper is not None and _is_ancestor(features, upper["bone"], bone):
+        assignments.pop("center_bone", None)
+        return ("center_bone", "落点在上半身之上，不适合作为センター")
+    return None
 
 
 def explain_missing(field, candidates, assignments, features, ctx):
@@ -3170,6 +3593,88 @@ def explain_missing(field, candidates, assignments, features, ctx):
     return "回溯搜索中未入选"
 
 
+# 缺独立上臂骨时补出上臂的得分：直接父骨是小臂，这是拓扑事实，
+# 只略低于小臂自身的置信度，避免被面板当成猜测标红。
+UPPER_ARM_DERIVED_PENALTY = 0.10
+
+
+def _repair_upper_arm_chain(assignments, features, ctx):
+    """小臂缺少上臂父级时，把「肩字段吞掉的那根骨」还给上臂。
+
+    XPS 一类骨架没有独立上臂：肩部只有 shoulder1（锁骨）和 shoulder2，
+    shoulder2 的尾部直接接到 elbow（小臂）。映射会把 shoulder2 当成肩，
+    上臂字段留空，重建阶段因缺左腕/右腕直接拒绝。
+
+    判据是拓扑而非名字：小臂骨的直接父骨若明显偏离中轴，就是上臂。
+    它若同时被同侧肩字段占用，把肩字段上移到它的父骨（锁骨）；父骨
+    不存在或贴着中轴时清空肩字段，交给重建阶段补一根标准肩骨。
+    """
+    side_axis = ctx.get("side_axis", 0)
+    midline = ctx.get("midline") or 0.0
+    span = ctx.get("span") or 0.0
+    changed = []
+    for side in ("left", "right"):
+        upper_field = f"{side}_upper_arm_bone"
+        lower_field = f"{side}_lower_arm_bone"
+        shoulder_field = f"{side}_shoulder_bone"
+        if upper_field in assignments or lower_field not in assignments:
+            continue
+        lower = features.get(assignments[lower_field]["bone"])
+        if lower is None or lower.parent not in features:
+            continue
+        arm = features[lower.parent]
+        if span > 0 and abs(arm.head[side_axis] - midline) < span * 0.02:
+            continue
+        holder = next((field for field, entry in assignments.items()
+                       if entry["bone"] == arm.name and field != shoulder_field),
+                      None)
+        if holder is not None:
+            continue
+        source = assignments[lower_field]
+        assignments[upper_field] = {
+            "bone": arm.name,
+            "score": max(0.60, source.get("score", 0.0) - UPPER_ARM_DERIVED_PENALTY),
+            "parts": {"name": 0.0, "topology": TOPO_MAX, "side": 0.0,
+                      "height": 0.0, "direction": 0.0, "weight": 0.0},
+            "reason": "骨架缺独立上臂骨，取小臂的直接父骨作为上臂",
+            "derived": True,
+        }
+        changed.append((upper_field, arm.name))
+        entry = assignments.get(shoulder_field)
+        if entry is None or entry["bone"] != arm.name:
+            continue
+        parent = features.get(arm.parent)
+        parent_ok = (parent is not None and span > 0
+                     and abs(parent.head[side_axis] - midline) >= span * 0.01)
+        moved = score_candidate(shoulder_field, parent, features, ctx) if parent_ok else None
+        if moved is None and parent_ok:
+            # 回溯能选中同侧锁骨，权重门槛却可能因该骨无蒙皮而否决
+            # （Motoko 左锁骨实测）。名称明确是锁骨/肩时仍上移，避免
+            # 左右一侧有肩、另一侧靠重建补出的不对称。
+            lower_name = parent.name.lower()
+            if any(token in lower_name for token in
+                   ("clavicle", "shoulder", "collarbone", "锁骨", "肩")):
+                moved = {
+                    "bone": parent.name,
+                    "score": max(0.60, entry.get("score", 0.0) - UPPER_ARM_DERIVED_PENALTY),
+                    "parts": {"name": 0.0, "topology": TOPO_MAX, "side": 0.0,
+                              "height": 0.0, "direction": 0.0, "weight": 0.0},
+                    "reason": "取上臂骨的父骨作为肩（锁骨）",
+                    "derived": True,
+                }
+        if moved is not None:
+            taken = any(field != shoulder_field and item["bone"] == moved["bone"]
+                        for field, item in assignments.items())
+            if taken:
+                moved = None
+        if moved is not None:
+            assignments[shoulder_field] = moved
+        else:
+            assignments.pop(shoulder_field, None)
+    return changed
+
+
+
 def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
           stats=None, preset_dir=None):
     """完整求解，返回 (assignments, low_conf, stats)。
@@ -3185,6 +3690,17 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
         "span": span, "diagonal": diagonal, "z_min": z_min,
         "up_axis": up_axis, "side_axis": side_axis, "stats": stats,
     }
+    # 整套骨架是否有蒙皮数据：没有（纯 rig / 单元测试）时权重门槛失效
+    ctx["has_skin_weights"] = any(f.weight_sum > 0 for f in features.values())
+
+    # 五线结构：脊柱 + 两臂 + 两腿。中轴、左右、对称性和左右配对
+    # 都从这份解析结果来，命名只在解析不出五线时兜底。
+    try:
+        five_lines = detect_five_lines(features, up_axis, side_axis)
+    except Exception:
+        five_lines = {"spine": [], "pairs": [], "score": 0, "midline": 0.0,
+                      "error": 0.0, "symmetric": False}
+    ctx["five_lines"] = five_lines
 
     # 骨架左右对称性：非对称骨架不能套用镜像约束，否则会错杀正确的
     # 左右配对（举单手、侧身等姿态下左右对应骨本就不该对称）。
@@ -3202,7 +3718,9 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
         ctx["limb_semantics"] = True
     # 身体中轴与脊柱主链：中心骨必须在脊柱上且贴近中轴
     try:
-        ctx["midline"] = detect_midline(features, side_axis)
+        ctx["midline"] = (five_lines["midline"]
+                          if five_lines["spine"] and five_lines["score"] >= 2
+                          else detect_midline(features, side_axis, up_axis))
         ctx["spine_chain"] = detect_spine_chain(features, up_axis)
     except Exception:
         ctx["midline"] = 0.0
@@ -3224,19 +3742,25 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
             features, span, up_axis, side_axis)
     except Exception:
         ctx["posture"], ctx["posture_detail"] = POSTURE_UNKNOWN, ""
-    # 左侧落在侧轴的哪一侧：由命名配对骨的实际坐标决定，不硬编码
-    # 「左 = 正半轴」（见 detect_left_positive）。
+    # 左侧落在侧轴的哪一侧：五线结构下固定为「正半轴 = 左」（X 符号），
+    # 不再看命名（见 detect_left_positive）。
     try:
         ctx["left_positive"] = detect_left_positive(features, side_axis)
     except Exception:
         ctx["left_positive"] = True
     # 左右配对表：兜底填充时优先用「对侧已填骨的同名配对骨」——
     # 左右对称的骨在位置上互为镜像，这是比分数更硬的物理证据。
+    # 配对来自五线结构的两臂/两腿；解析不出五线时才退回命名配对。
     try:
         pair_of = {}
-        for left_name, right_name in _named_side_pairs(features):
-            pair_of[left_name] = right_name
-            pair_of[right_name] = left_name
+        if five_lines["score"] >= 2 and five_lines["pairs"]:
+            for left_name, right_name in five_lines["pairs"]:
+                pair_of[left_name] = right_name
+                pair_of[right_name] = left_name
+        else:
+            for left_name, right_name in _named_side_pairs(features):
+                pair_of[left_name] = right_name
+                pair_of[right_name] = left_name
         ctx["side_pair_of"] = pair_of
     except Exception:
         ctx["side_pair_of"] = {}
@@ -3354,10 +3878,16 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
             if other_field != field and other["bone"] == bone:
                 assignments.pop(other_field)
         assignments[field] = candidate
+    # センター 与 下半身/上半身 的从属关系（骨盆骨优先给下半身）
+    demoted_center = _demote_center(assignments, features, ctx)
     _post_complete(assignments, candidates, field_order, features, ctx)
 
     low_conf = []
     reported = set()
+    if demoted_center is not None:
+        field, reason = demoted_center
+        reported.add(field)
+        low_conf.append((field, 0.0, reason))
     # 镜像误差过大时丢弃较不可信的一侧——仅对左右对称的骨架成立。
     # 非对称骨架（举单手、侧身等）的左右骨本就不该对称，不能据此丢弃。
     if ctx.get("symmetric", True):
@@ -3397,6 +3927,13 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
             low_conf.append((drop["field"], drop["score"],
                              "左右镜像误差过大"))
             reported.add(drop["field"])
+
+    # 肩骨吞掉上臂的骨架（XPS shoulder2→elbow→wrist）在这里把上臂还回去，
+    # 否则上臂字段留空，重建阶段会因缺左腕/右腕直接拒绝。
+    try:
+        _repair_upper_arm_chain(assignments, features, ctx)
+    except Exception:
+        pass
 
     # 低置信度的赋值照常保留（用户要求「填上 + 标红警告」），只是标记出来
     # 供面板高亮。原先这里是直接丢弃，字段留空交给用户手填。
@@ -3476,10 +4013,14 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
             low_conf.append((field, 0.0, "骨架判定为非人形，未自动填充"))
             continue
         if field in NO_AUTO_MATCH_FIELDS:
-            # 不参与自动匹配的字段（上半身2~5）只走拓扑推导，
+            # 不参与自动匹配的字段只走拓扑推导（上半身2~5），
             # 推导不出就留空，不用候选池硬填——否则会填进马尾、
-            # 牙齿这类中间的辅助骨。
-            low_conf.append((field, 0.0, "未参与自动匹配（由主链推导）"))
+            # 牙齿这类中间的辅助骨。胸親父级与左右胸没有推导，
+            # 提示手动指定。
+            reason = ("未参与自动匹配（由主链推导）"
+                      if field.startswith("upper_body")
+                      else "未参与自动匹配（请手动指定）")
+            low_conf.append((field, 0.0, reason))
             continue
         field_candidates = spare_candidates.get(field) or []
         if not field_candidates:

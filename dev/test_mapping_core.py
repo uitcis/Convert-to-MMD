@@ -17,13 +17,26 @@ import mapping_core as core  # noqa: E402
 
 def make_feature(name, head=(0.0, 0.0, 0.0), tail=(0.0, 0.0, 0.1),
                  parent=None, children=(), depth=0, length=0.1, z_pct=0.5,
-                 weight_sum=0.0, weight_centroid=None):
+                 weight_sum=0.0, weight_centroid=None, weight_hist=None,
+                 weight_far=0.0):
     return SimpleNamespace(
         name=name, head=head, tail=tail, parent=parent,
         children=list(children), child_count=len(children), depth=depth,
         length=length, z_pct=z_pct, weight_sum=weight_sum,
-        weight_centroid=weight_centroid,
+        weight_centroid=weight_centroid, weight_hist=weight_hist,
+        weight_far=weight_far,
     )
+
+
+def make_hist(spans, bins=64):
+    """按 (高度起点, 高度终点, 权重) 列表填加权高度直方图。"""
+    hist = [0.0] * bins
+    for start, end, weight in spans:
+        lo = max(0, int(start * bins))
+        hi = min(bins - 1, int(end * bins))
+        for index in range(lo, hi + 1):
+            hist[index] += weight
+    return hist
 
 
 def make_ctx(features=None, span=10.0, diagonal=10.0, z_min=0.0,
@@ -198,23 +211,76 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(core.detect_side_axis(features, up_axis=2), 0)
 
 
-class WeightTests(unittest.TestCase):
-    def test_fingers_and_toes_get_higher_cap(self):
-        ctx = make_ctx()
-        at_head = (0.0, 0.0, 5.0)
-        finger = make_feature("left_index_1", head=at_head,
-                              weight_sum=1.0, weight_centroid=at_head)
-        thigh = make_feature("left_thigh_bone", head=at_head,
-                             weight_sum=1.0, weight_centroid=at_head)
-        finger_score, _ = core.weight_contribution("left_index_1", finger, {}, ctx)
-        thigh_score, _ = core.weight_contribution("left_thigh_bone", thigh, {}, ctx)
-        self.assertGreater(finger_score, thigh_score)
-        self.assertLessEqual(finger_score, core.WEIGHT_MAX)
+class WeightGateTests(unittest.TestCase):
+    """权重只作否决条件：无蒙皮不能竞争主骨，影响高度区间与带位明显不重叠则否决。"""
 
-    def test_no_weight_returns_zero(self):
-        feature = make_feature("Center")
-        score, _ = core.weight_contribution("center_bone", feature, {}, make_ctx())
-        self.assertEqual(score, 0.0)
+    def _ctx(self):
+        ctx = make_ctx()
+        ctx["has_skin_weights"] = True
+        return ctx
+
+    def test_weightless_bone_cannot_compete(self):
+        ctx = self._ctx()
+        feature = make_feature("Spine", head=(0, 0, 5.0))
+        self.assertTrue(
+            core.weight_gate_violated("upper_body_bone", feature, ctx),
+            "没有蒙皮权重的骨不应竞争主骨字段")
+
+    def test_interval_far_outside_band_rejected(self):
+        ctx = self._ctx()
+        # 影响顶点集中在 0~10% 身高，上半身带位 0.40~0.72 → 完全不重叠
+        feature = make_feature("Pelvis", head=(0, 0, 5.0), weight_sum=1.0,
+                               weight_hist=make_hist([(0.0, 0.10, 1.0)]))
+        self.assertTrue(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_interval_inside_band_passes(self):
+        ctx = self._ctx()
+        feature = make_feature("Spine", head=(0, 0, 5.5), weight_sum=1.0,
+                               weight_hist=make_hist([(0.42, 0.70, 1.0)]))
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_quantile_ignores_outlier_vertices(self):
+        """少量离群顶点不改变分位数区间，不影响判定。"""
+        ctx = self._ctx()
+        hist = make_hist([(0.45, 0.65, 0.94)])
+        hist[63] += 0.02  # 2% 权重在头顶
+        hist[0] += 0.02   # 2% 权重在脚底
+        feature = make_feature("Spine", head=(0, 0, 5.5), weight_sum=1.0,
+                               weight_hist=hist)
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_partial_overlap_passes(self):
+        """只压在带位边界上（覆盖率约 40%）仍算足够重叠。"""
+        ctx = self._ctx()
+        feature = make_feature("Hips", head=(0, 0, 5.0), weight_sum=1.0,
+                               weight_hist=make_hist([(0.45, 0.95, 1.0)]))
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_unreliable_weights_do_not_veto(self):
+        """大半权重落在骨架高度范围外 → 数据不可信，不否决。"""
+        ctx = self._ctx()
+        feature = make_feature("Spine", head=(0, 0, 5.5), weight_sum=1.0,
+                               weight_hist=make_hist([(0.45, 0.65, 0.2)]),
+                               weight_far=0.8)
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_no_skin_data_disables_gate(self):
+        """整套骨架没有蒙皮时不启用这条门槛。"""
+        ctx = make_ctx()
+        feature = make_feature("Spine", head=(0, 0, 5.0))
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_control_fields_exempt(self):
+        ctx = self._ctx()
+        feature = make_feature("Center", head=(0, 0, 1.0))
+        self.assertFalse(
+            core.weight_gate_violated("center_bone", feature, ctx))
 
 
 class ConstraintTests(unittest.TestCase):
@@ -694,9 +760,12 @@ class NoAutoMatchTests(unittest.TestCase):
             self.assertIn(field, core.NO_AUTO_MATCH_FIELDS,
                           f"{field} 应不参与自动匹配")
 
-    def test_breast_parent_not_excluded(self):
-        """胸親父级仍可复用主链骨，不属于「不参与自动匹配」。"""
-        self.assertNotIn("breast_parent_bone", core.NO_AUTO_MATCH_FIELDS)
+    def test_chest_helpers_excluded_from_auto_match(self):
+        """胸親父级与左右胸不参与匹配、不占骨，避免抢走 Spine1/Chest。"""
+        for field in ("breast_parent_bone", "left_chest_bone",
+                      "right_chest_bone"):
+            self.assertIn(field, core.NO_AUTO_MATCH_FIELDS,
+                          f"{field} 应不参与自动匹配")
 
     def test_upper_body_chain_derived_from_neck_chain(self):
         """有中间骨时应由推导填入，而非留空或硬填候选。"""
@@ -861,6 +930,130 @@ class SpineChainTests(unittest.TestCase):
         }
         midline = core.detect_midline(features, side_axis=0)
         self.assertAlmostEqual(midline, 0.0, places=6)
+
+    def test_midline_uses_middle_style_pairs(self):
+        """Bip001-L-Thigh 这类中间式命名也要参与中轴，不能被单侧道具拉偏。
+
+        ElfGirl：成对骨中线在 0，但一侧长发/道具把跨度中点拉到 23.57，
+        腿和躯干全被判定「离中线太远」。
+        """
+        features = {
+            "Bip001-L-Thigh": make_feature("Bip001-L-Thigh", head=(0.1, 0, 1.0),
+                                           children=[], depth=2, length=0.4,
+                                           z_pct=0.5),
+            "Bip001-R-Thigh": make_feature("Bip001-R-Thigh", head=(-0.1, 0, 1.0),
+                                           children=[], depth=2, length=0.4,
+                                           z_pct=0.5),
+            "Hair_Long": make_feature("Hair_Long", head=(23.57, 0, 1.4),
+                                      children=[], depth=2, length=0.3,
+                                      z_pct=0.9),
+        }
+        self.assertAlmostEqual(core.detect_midline(features, side_axis=0),
+                               0.0, places=6)
+
+
+class FiveLineStructureTests(unittest.TestCase):
+    """五线结构解析：无命名也能分出脊柱/双臂/双腿与左右。"""
+
+    def _rig(self, offset=0.0, raise_left_arm=False, skirt=False,
+             up_axis=2, single_sided=False):
+        def point(side_value, height):
+            head = [0.0, 0.0, 0.0]
+            head[up_axis] = height
+            head[0 if up_axis != 0 else 1] = side_value + offset
+            return tuple(head)
+
+        definitions = [
+            ("Hips", None, point(0.0, 0.95)),
+            ("Spine", "Hips", point(0.0, 1.20)),
+            ("Chest", "Spine", point(0.0, 1.45)),
+            ("Neck", "Chest", point(0.0, 1.60)),
+            ("Head", "Neck", point(0.0, 1.75)),
+        ]
+        for label, sign in (("A", 1), ("B", -1)):
+            if single_sided and sign < 0:
+                continue
+            lift = (0.30, 0.50) if (raise_left_arm and sign > 0) else (0.0, 0.0)
+            definitions.extend([
+                (f"Arm{label}", "Chest", point(0.18 * sign, 1.45)),
+                (f"Fore{label}", f"Arm{label}",
+                 point((0.42 + lift[0]) * sign, 1.45 + lift[1])),
+                (f"Hand{label}", f"Fore{label}",
+                 point((0.64 + lift[0]) * sign, 1.45 + lift[1])),
+                (f"Thigh{label}", "Hips", point(0.10 * sign, 0.92)),
+                (f"Calf{label}", f"Thigh{label}", point(0.10 * sign, 0.50)),
+                (f"Foot{label}", f"Calf{label}", point(0.10 * sign, 0.08)),
+            ])
+            if skirt:
+                definitions.extend([
+                    (f"Skirt{label}", "Hips", point(0.06 * sign, 0.80)),
+                    (f"SkirtTip{label}", f"Skirt{label}",
+                     point(0.06 * sign, 0.70)),
+                ])
+        features = {}
+        parent_of = {name: parent for name, parent, _head in definitions}
+        height_of = {name: head[up_axis] for name, _p, head in definitions}
+        for name, parent, head in definitions:
+            depth = 0
+            current = parent
+            while current is not None:
+                depth += 1
+                current = parent_of.get(current)
+            features[name] = make_feature(
+                name, head=head,
+                children=[n for n, p, _ in definitions if p == name],
+                parent=parent, depth=depth, length=0.2,
+                z_pct=height_of[name] / 1.75)
+        return features
+
+    def test_five_lines_extracted_without_names(self):
+        lines = core.detect_five_lines(self._rig(), 2, 0)
+        self.assertGreaterEqual(len(lines["spine"]), 5)
+        self.assertEqual(lines["arms"]["left"][0], "ArmA")
+        self.assertEqual(lines["arms"]["right"][0], "ArmB")
+        self.assertEqual(lines["legs"]["left"][0], "ThighA")
+        self.assertEqual(lines["legs"]["right"][0], "ThighB")
+        self.assertEqual(lines["elbows"]["left"], "ForeA")
+        self.assertEqual(lines["knees"]["left"], "CalfA")
+        self.assertAlmostEqual(lines["midline"], 0.0, places=6)
+
+    def test_left_is_positive_axis(self):
+        features = self._rig()
+        lines = core.detect_five_lines(features, 2, 0)
+        self.assertGreater(features[lines["arms"]["left"][0]].head[0], 0)
+        self.assertLess(features[lines["arms"]["right"][0]].head[0], 0)
+        self.assertTrue(core.detect_left_positive(features, 0))
+        self.assertAlmostEqual(core.detect_midline(features, 0, 2), 0.0,
+                               places=6)
+
+    def test_offset_rig_midline_follows_translation(self):
+        self.assertAlmostEqual(core.detect_midline(self._rig(offset=3.0), 0, 2),
+                               3.0, places=6)
+
+    def test_asymmetric_pose_detected(self):
+        symmetric, error = core.detect_symmetry(
+            self._rig(raise_left_arm=True), 1.8, 0, 2)
+        self.assertFalse(symmetric)
+        self.assertGreater(error, core.MIRROR_TOLERANCE)
+
+    def test_skirt_chains_filtered(self):
+        lines = core.detect_five_lines(self._rig(skirt=True), 2, 0)
+        self.assertEqual(len(lines["legs"]["left"]), 3)
+        self.assertIn("SkirtA", lines["ignored"])
+        self.assertIn("SkirtB", lines["ignored"])
+
+    def test_single_sided_rig_does_not_crash(self):
+        features = self._rig(single_sided=True)
+        lines = core.detect_five_lines(features, 2, 0)
+        self.assertEqual(lines["score"], 0)
+        self.assertFalse(core.detect_symmetry(features, 1.8, 0, 2)[0])
+        self.assertIsInstance(core.detect_midline(features, 0, 2), float)
+
+    def test_rotated_rig_y_up_finds_side_axis(self):
+        features = self._rig(up_axis=1)
+        self.assertEqual(core.detect_side_axis(features, 1), 0)
+        self.assertAlmostEqual(core.detect_midline(features, 0, 1), 0.0,
+                               places=6)
 
 
 class PriorityTierTests(unittest.TestCase):
@@ -2426,11 +2619,7 @@ class PostureDetectionTests(unittest.TestCase):
 
 
 class LeftSideSignTests(unittest.TestCase):
-    """左侧落在侧轴哪一侧——必须由数据决定，不能硬编码正半轴。
-
-    这段曾因编辑事故把 `try:` 拼进注释行末尾，整段被并进上一个
-    except，分类正常时 `left_positive` 从未被设置，侧向符号静默失效。
-    """
+    """左 = 侧轴正半轴（X 符号），五线结构下不再看命名。"""
 
     def test_left_on_positive_axis(self):
         features = {
@@ -2439,22 +2628,23 @@ class LeftSideSignTests(unittest.TestCase):
         }
         self.assertTrue(core.detect_left_positive(features, 0))
 
-    def test_left_on_negative_axis(self):
-        """按角色视角命名 / 面朝 +Y 的导出：左侧在负半轴。"""
+    def test_left_stays_positive_even_if_named_negative(self):
+        """命名反写的骨架也按 X 符号判左右（五线结构约定）。"""
         features = {
             "LeftArm": make_feature("LeftArm", head=(-1.0, 0.0, 1.4)),
             "RightArm": make_feature("RightArm", head=(1.0, 0.0, 1.4)),
         }
-        self.assertFalse(core.detect_left_positive(features, 0))
+        self.assertTrue(core.detect_left_positive(features, 0))
 
     def test_defaults_to_positive_without_pairs(self):
         features = {"Only": make_feature("Only", head=(1.0, 0.0, 0.5))}
         self.assertTrue(core.detect_left_positive(features, 0))
 
     def test_solve_sets_left_positive_for_flipped_rig(self):
-        """端到端：翻转骨架跑完整求解，左字段必须落在负半轴。
+        """端到端：命名反写的骨架按 X 符号分左右。
 
-        只测 detect_left_positive 不够——原来的 bug 是它压根没被调用。
+        左侧字段落在 +X 的 RightUpperArm，右侧字段落在 -X 的
+        LeftUpperArm——五线结构只信几何，不按名字反推左右。
         """
         features = RigTopologyRobustnessTests._features([
             ("Root", None, (0.0, 0.0, 0.0), 0.0),
@@ -2477,8 +2667,8 @@ class LeftSideSignTests(unittest.TestCase):
             stats=core.load_preset_stats())
         left = filled.get("left_upper_arm_bone", {}).get("bone")
         right = filled.get("right_upper_arm_bone", {}).get("bone")
-        self.assertEqual(left, "LeftUpperArm")
-        self.assertEqual(right, "RightUpperArm")
+        self.assertEqual(left, "RightUpperArm")
+        self.assertEqual(right, "LeftUpperArm")
         self.assertEqual(result["posture"] in (core.POSTURE_STANDING,
                                                core.POSTURE_NOT_STANDING,
                                                core.POSTURE_UNKNOWN), True)

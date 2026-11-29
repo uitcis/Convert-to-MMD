@@ -7,6 +7,7 @@ import tempfile
 import bpy
 
 from .. import bone_utils
+from ..tools.armature_merge import format_report_lines, merge_for_mapping
 from ..tools.auto_bone_mapping import (
     FIELD_ORDER, field_label, invalidate_preset_cache, solve_mapping,
 )
@@ -27,6 +28,9 @@ def _build_report(filled, low_conf, stats, armature_name):
         f"填写结果：{stats.get('filled', 0)}/{len(FIELD_ORDER)} 字段，"
         f"平均置信度 {stats.get('average', 0.0):.2f}",
         f"搜索节点：{stats.get('search_nodes', 0)}",
+    ]
+    lines += format_report_lines(stats.get("merge"))
+    lines += [
         "",
         "=" * 64,
         "已填写字段（按置信度降序）",
@@ -98,6 +102,23 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         # 预设可能在上次运行后被导入/修改，名称库必须重建
         invalidate_preset_cache()
 
+        # 同一角色被拆成多套骨架时先合并，避免只映射到其中一半身体
+        merge_report = None
+        try:
+            merge_report = merge_for_mapping(armature)
+        except Exception as exc:  # 合并中途失败时骨架可能只并了一半，不能继续
+            self.report({'WARNING'}, f"自动合并多骨架失败，已中止（可撤销）：{exc}")
+            return {'CANCELLED'}
+        if merge_report and merge_report.get("merged"):
+            armature = merge_report.get("armature") or armature
+            if merge_report.get("duplicate_names"):
+                self.report({'WARNING'}, "合并后仍有重名骨骼："
+                            + "、".join(merge_report["duplicate_names"][:5]))
+            if not merge_report.get("mesh_binding_ok"):
+                self.report({'WARNING'}, "合并后有网格未正确绑定到主骨架，请检查")
+        else:
+            merge_report = None
+
         try:
             filled, low_conf, stats = solve_mapping(armature)
         except Exception as exc:  # 数据异常时给出可见反馈，而不是静默失败
@@ -107,6 +128,7 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         if not stats:
             self.report({'WARNING'}, "骨架中没有可用于识别的骨骼")
             return {'CANCELLED'}
+        stats["merge"] = merge_report
 
         for field, candidate in filled.items():
             setattr(scene, field, candidate["bone"])
@@ -115,6 +137,10 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
             f"已填写 {stats['filled']}/{len(FIELD_ORDER)} 字段，"
             f"平均置信度 {stats['average']:.2f}，可识别骨骼 {stats['bone_count']} 根"
         )
+        if merge_report:
+            summary = (
+                f"已合并 {len(merge_report['secondaries'])} 套次骨架"
+                f"（新增 {merge_report['added_bones']} 骨），" + summary)
         if stats["low_conf"]:
             summary += f"，{stats['low_conf']} 个字段置信度不足（已标红）"
 

@@ -2,6 +2,7 @@ import bpy
 import math
 from mathutils import Vector
 from .. import bone_utils
+from ..tools.mapping_core import FIELD_LABELS
 
 
 class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
@@ -54,11 +55,12 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
             bpy.ops.object.mode_set(mode='EDIT')
 
         edit_bones = obj.data.edit_bones
-
-        # === 输入验证阶段 ===
-        # 验证必需的骨骼存在
-        required_bones = ["首", "頭", "左肩", "左腕", "左ひじ", "左足首",
-                          "右肩", "右腕", "右ひじ", "右足首"]
+        existing_bone_names = set(edit_bones.keys())
+        # 验证必需的骨骼存在。「首」「左肩」「右肩」允许缺失：
+        # 源骨架可能没有颈骨（XPS 的 Motoko）或没有独立锁骨，下面会按
+        # 几何/拓扑补出，而不是直接拒绝整次重建。
+        required_bones = ["頭", "左腕", "左ひじ", "左足首",
+                          "右腕", "右ひじ", "右足首"]
         missing_bones = [name for name in required_bones if name not in edit_bones]
         if missing_bones:
             self.report({'WARNING'}, f"缺失必需骨骼: {', '.join(missing_bones)}")
@@ -153,6 +155,43 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
 
         last_upper_body = upper_chain_bones[-1] if upper_chain_bones else "上半身"
 
+        # 源骨架没有颈骨时按几何补出：优先用上半身链末端（胸顶）到头顶骨
+        # 头部之间这段空隙；空隙不存在（头骨直接接胸）就在头骨下方造
+        # 约 1/3 头长的一小段脖颈。
+        neck_head = _head.get("首")
+        if neck_head is None:
+            head_head = _head["頭"]
+            top = _tail.get(last_upper_body, _head[last_upper_body])
+            gap = (top - head_head).length
+            head_vec = _tail["頭"] - head_head
+            head_len = max(head_vec.length, 1e-3)
+            if 1e-4 < gap <= head_len:
+                # 胸顶到头顶骨之间的距离正常，直接作为颈根
+                neck_head = top.copy()
+            else:
+                # 胸顶离头太远（Motoko 的上半身链只到 1.18m），或完全没有
+                # 空隙：按「从头骨向下一个头长」补颈根，避免造出 30cm 长颈。
+                neck_head = (head_head - head_vec.normalized() * head_len
+                             if head_vec.length > 1e-9 else head_head.copy())
+            print(f"[重建标准骨骼] 首: 源骨架无颈骨，补出 head="
+                  f"{tuple(round(v, 3) for v in neck_head)}")
+
+        def _shoulder_properties(side):
+            """肩骨缺失时按「中轴→上臂头」补一根锁骨。"""
+            arm_head = _head[f"{side}腕"]
+            if f"{side}肩" in _head:
+                return {"head": _head[f"{side}肩"], "tail": arm_head,
+                        "parent": last_upper_body, "use_connect": False}
+            center = Vector((0.0, arm_head.y, arm_head.z))
+            if (center - arm_head).length < 1e-4:
+                center = arm_head + Vector((bone_length * 0.5, 0.0, 0.0))
+            print(f"[重建标准骨骼] {side}肩: 源骨架无锁骨，按中轴补出")
+            return {"head": center, "tail": arm_head,
+                    "parent": last_upper_body, "use_connect": False}
+
+        shoulder_props = {f"{side}肩": _shoulder_properties(side)
+                          for side in ("左", "右")}
+
         # 定义基本骨骼的属性（带输入验证）
         try:
             bone_properties = {
@@ -166,7 +205,7 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
                 "tail": Vector((0, upper_body_tail.y, upper_body_head.z+bone_length)), 
                 "parent": "腰", "use_connect": False},
             "首": {
-                "head": _head["首"],
+                "head": neck_head,
                 "tail": _head["頭"],
                 "parent": last_upper_body,
                 "use_connect": False
@@ -178,12 +217,7 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
                 "use_connect": False
             },                                  
             # 上肢骨骼链
-            "左肩": {
-                "head": _head["左肩"],
-                "tail": _head["左腕"],
-                "parent": last_upper_body,
-                "use_connect": False
-            },
+            "左肩": shoulder_props["左肩"],
             "左腕": {
                 "head": _head["左腕"],
                 "tail": _head["左ひじ"],
@@ -197,12 +231,7 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
                 "use_connect": True
             },
         
-            "右肩": {
-                "head": _head["右肩"],
-                "tail": _head["右腕"],
-                "parent": last_upper_body,
-                "use_connect": False
-            },
+            "右肩": shoulder_props["右肩"],
             "右腕": {
                 "head": _head["右腕"],
                 "tail": _head["右ひじ"],
@@ -291,7 +320,7 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
                     # 最后一节：尾部指向首骨骼头部
                     bone_properties[bone_name] = {
                         "head": Vector((0, _head[bone_name].y, _head[bone_name].z)),
-                        "tail": Vector((0, _head["首"].y, _head["首"].z)),
+                        "tail": Vector((0, neck_head.y, neck_head.z)),
                         "parent": upper_chain_bones[idx - 1] if idx > 0 else "上半身",
                         "use_connect": False
                     }
@@ -396,6 +425,24 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
         # 调用新规则设置骨骼扭转（几何/按名，复刻 Shift+N 全局 ±Z/±Y）
         # 放在连接手指之后，使手指 roll 基于连接后的真实头尾方向计算
         bone_utils.calculate_auto_bone_roll(edit_bones, armature_obj=obj)
+
+        # 本次新建的标准骨回填到映射字段：源骨架没有颈/锁骨时，映射字段
+        # 本来就是空的，但骨骼已经补出来了。不写回字段的话，A-Pose 的前置
+        # 校验仍会因「首未设置」拒绝执行。
+        scene = context.scene
+        label_to_field = {}
+        for field, label in FIELD_LABELS.items():
+            label_to_field.setdefault(label, field)
+        backfilled = []
+        for bone_name in bone_properties:
+            if bone_name in existing_bone_names:
+                continue
+            field = label_to_field.get(bone_name)
+            if field and hasattr(scene, field) and not getattr(scene, field, ""):
+                setattr(scene, field, bone_name)
+                backfilled.append(f"{label_to_field[bone_name]}={bone_name}")
+        if backfilled:
+            self.report({'INFO'}, f"已新建并回填字段: {', '.join(backfilled)}")
 
         return {'FINISHED'}
 
