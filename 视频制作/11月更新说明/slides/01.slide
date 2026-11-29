@@ -1,0 +1,74 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: 'radial-gradient(1200px 600px at 50% 30%, #14213A 0%, #0B1220 60%, #080D18 100%)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 70,
+        left: 70,
+        width: 180,
+        height: 1,
+        background: 'linear-gradient(90deg, #3B82F6 0%, transparent 100%)',
+        opacity: 0.6,
+    }} />
+    <Box style={{
+        position: 'absolute',
+        bottom: 70,
+        right: 70,
+        width: 180,
+        height: 1,
+        background: 'linear-gradient(270deg, #3B82F6 0%, transparent 100%)',
+        opacity: 0.6,
+    }} />
+    <Text style={{
+        fontSize: 68,
+        fontWeight: 'bold',
+        color: '#E8EEF9',
+        letterSpacing: 2,
+        textShadow: '0 4px 24px rgba(59,130,246,0.35)',
+    }}>
+        Convert to <span style={{ color: '#3B82F6' }}>MMD</span>
+    </Text>
+    <Text style={{ fontSize: 26, color: '#8FA5C8', marginTop: 24, letterSpacing: 6 }}>
+        Blender → MMD 转换插件 · 持续更新
+    </Text>
+    <Box style={{
+        flexDirection: 'row',
+        gap: 16,
+        marginTop: 48,
+        alignItems: 'center',
+    }}>
+        <Box style={{
+            padding: '10px 28px',
+            background: 'rgba(59,130,246,0.12)',
+            border: '1px solid rgba(59,130,246,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#60A5FA' }}>标准骨骼重建</Text>
+        </Box>
+        <Box style={{
+            padding: '10px 28px',
+            background: 'rgba(34,211,238,0.10)',
+            border: '1px solid rgba(34,211,238,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#22D3EE' }}>自动骨骼映射</Text>
+        </Box>
+        <Box style={{
+            padding: '10px 28px',
+            background: 'rgba(139,92,246,0.10)',
+            border: '1px solid rgba(139,92,246,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>A-Pose 升级</Text>
+        </Box>
+    </Box>
+    <Text style={{ fontSize: 20, color: '#E8EEF9', marginTop: 44, letterSpacing: 4, fontWeight: 'bold' }}>
+        11 月更新说明
+    </Text>
+</Slide>

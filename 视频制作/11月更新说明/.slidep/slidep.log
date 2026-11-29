@@ -1,0 +1,61 @@
+=== boot pid=9740 ts=2026-11-27 15:03:24.120 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/01.slide ===
+[2026-11-27 15:03:24.119] [INFO ] [pid=9740] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:03:24.150] [INFO ] [pid=9740] [slide-version] fileId=sid_mwym version=0 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=14608 ts=2026-11-27 15:03:30.464 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/02.slide ===
+[2026-11-27 15:03:30.464] [INFO ] [pid=14608] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:03:30.549] [INFO ] [pid=14608] [slide-version] fileId=sid_mwym version=1 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=24812 ts=2026-11-27 15:03:36.624 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/03.slide ===
+[2026-11-27 15:03:36.623] [INFO ] [pid=24812] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:03:36.652] [INFO ] [pid=24812] [slide-version] fileId=sid_mwym version=2 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=27080 ts=2026-11-27 15:04:14.044 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/04.slide ===
+[2026-11-27 15:04:14.043] [INFO ] [pid=27080] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:04:14.071] [INFO ] [pid=27080] [slide-version] fileId=sid_mwym version=3 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=28732 ts=2026-11-27 15:04:19.932 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/05.slide ===
+[2026-11-27 15:04:19.931] [INFO ] [pid=28732] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:04:19.957] [INFO ] [pid=28732] [slide-version] fileId=sid_mwym version=4 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=29568 ts=2026-11-27 15:04:26.196 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/06.slide ===
+[2026-11-27 15:04:26.195] [INFO ] [pid=29568] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:04:26.222] [INFO ] [pid=29568] [slide-version] fileId=sid_mwym version=5 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=14484 ts=2026-11-27 15:04:32.430 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/07.slide ===
+[2026-11-27 15:04:32.429] [INFO ] [pid=14484] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:04:32.457] [INFO ] [pid=14484] [slide-version] fileId=sid_mwym version=6 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=25816 ts=2026-11-27 15:54:44.436 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js create 更新说明_V1.4-V1.6.pptx ===
+[2026-11-27 15:54:44.435] [INFO ] [pid=25816] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+=== boot pid=28084 ts=2026-11-27 15:54:46.757 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/01.slide ===
+[2026-11-27 15:54:46.756] [INFO ] [pid=28084] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:54:46.784] [INFO ] [pid=28084] [slide-version] fileId=FBFF0C7F version=0 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=5904 ts=2026-11-27 15:54:52.941 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/02.slide ===
+[2026-11-27 15:54:52.940] [INFO ] [pid=5904] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:54:52.970] [INFO ] [pid=5904] [slide-version] fileId=FBFF0C7F version=1 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=27472 ts=2026-11-27 15:54:58.905 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/03.slide ===
+[2026-11-27 15:54:58.904] [INFO ] [pid=27472] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:54:58.934] [INFO ] [pid=27472] [slide-version] fileId=FBFF0C7F version=2 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=25112 ts=2026-11-27 15:55:04.910 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/04.slide ===
+[2026-11-27 15:55:04.909] [INFO ] [pid=25112] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:55:04.939] [INFO ] [pid=25112] [slide-version] fileId=FBFF0C7F version=3 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=26148 ts=2026-11-27 15:55:10.591 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/05.slide ===
+[2026-11-27 15:55:10.590] [INFO ] [pid=26148] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:55:10.618] [INFO ] [pid=26148] [slide-version] fileId=FBFF0C7F version=4 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=29372 ts=2026-11-27 15:55:16.441 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 更新说明_V1.4-V1.6.pptx --dsl-file slides/06.slide ===
+[2026-11-27 15:55:16.440] [INFO ] [pid=29372] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 15:55:16.466] [INFO ] [pid=29372] [slide-version] fileId=FBFF0C7F version=5 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\更新说明_V1.4-V1.6\更新说明_V1.4-V1.6.pptx
+=== boot pid=28996 ts=2026-11-27 16:19:53.104 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js create 11月更新说明.pptx ===
+[2026-11-27 16:19:53.103] [INFO ] [pid=28996] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+=== boot pid=27024 ts=2026-11-27 16:19:55.509 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/01.slide ===
+[2026-11-27 16:19:55.508] [INFO ] [pid=27024] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:19:55.536] [INFO ] [pid=27024] [slide-version] fileId=A79DAAC4 version=0 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx
+=== boot pid=27284 ts=2026-11-27 16:20:01.801 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/02.slide ===
+[2026-11-27 16:20:01.800] [INFO ] [pid=27284] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:20:01.828] [INFO ] [pid=27284] [slide-version] fileId=A79DAAC4 version=1 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx
+=== boot pid=20908 ts=2026-11-27 16:20:07.912 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/03.slide ===
+[2026-11-27 16:20:07.911] [INFO ] [pid=20908] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:20:07.939] [INFO ] [pid=20908] [slide-version] fileId=A79DAAC4 version=2 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx
+=== boot pid=24752 ts=2026-11-27 16:20:14.165 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/04.slide ===
+[2026-11-27 16:20:14.165] [INFO ] [pid=24752] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:20:14.191] [INFO ] [pid=24752] [slide-version] fileId=A79DAAC4 version=3 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx
+=== boot pid=25348 ts=2026-11-27 16:20:20.192 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/05.slide ===
+[2026-11-27 16:20:20.191] [INFO ] [pid=25348] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:20:20.218] [INFO ] [pid=25348] [slide-version] fileId=A79DAAC4 version=4 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx
+=== boot pid=29624 ts=2026-11-27 16:20:26.212 cwd=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明 argv=C:\Users\ASUS\.workbuddy\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\dist\index.js upsert-dsl 11月更新说明.pptx --dsl-file slides/06.slide ===
+[2026-11-27 16:20:26.211] [INFO ] [pid=29624] [server-url] baseUrl=http://127.0.0.1:39099 source=env
+[2026-11-27 16:20:26.238] [INFO ] [pid=29624] [slide-version] fileId=A79DAAC4 version=5 filePath=D:\Users\ASUS\Documents\Code\addons\Convert-to-MMD\视频制作\11月更新说明\11月更新说明.pptx

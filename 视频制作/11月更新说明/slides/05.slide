@@ -1,0 +1,116 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: 'radial-gradient(1100px 560px at 30% 20%, #171433 0%, #0B1220 65%)',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: 1280,
+        height: 4,
+        background: 'linear-gradient(90deg, #8B5CF6 0%, rgba(139,92,246,0.1) 100%)',
+    }} />
+    <Box style={{
+        flexDirection: 'row',
+        gap: 40,
+        alignItems: 'flex-start',
+        height: 600,
+    }}>
+        <Box style={{ width: 360, flexDirection: 'column', paddingTop: 8 }}>
+            <Box style={{
+                padding: '8px 22px',
+                background: 'rgba(139,92,246,0.10)',
+                border: '1px solid rgba(139,92,246,0.55)',
+                borderRadius: 10,
+                alignSelf: 'flex-start',
+            }}>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>升级</Text>
+            </Box>
+            <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#E8EEF9', marginTop: 20, lineHeight: 1.25 }}>A-Pose 烘顶点方案</Text>
+            <Text style={{ fontSize: 16, color: '#8FA5C8', marginTop: 16, lineHeight: 1.6 }}>不复制修改器<br />不重建形态键</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 16, paddingTop: 8 }}>
+            <Box style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+                <Box style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 26,
+                    background: 'rgba(139,92,246,0.15)',
+                    border: '1px solid rgba(139,92,246,0.6)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                }}>
+                    <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>1</Text>
+                </Box>
+                <Box style={{ flex: 1, padding: '14px 22px', background: '#131C2E', border: '1px solid #24344F', borderRadius: 10 }}>
+                    <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#E8EEF9' }}>摆出 A-Pose 姿态</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 4, lineHeight: 1.5 }}>骨骼真实旋转到目标姿态，网格随之形变</Text>
+                </Box>
+            </Box>
+            <Box style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+                <Box style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 26,
+                    background: 'rgba(139,92,246,0.15)',
+                    border: '1px solid rgba(139,92,246,0.6)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                }}>
+                    <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>2</Text>
+                </Box>
+                <Box style={{ flex: 1, padding: '14px 22px', background: '#131C2E', border: '1px solid #24344F', borderRadius: 10 }}>
+                    <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#E8EEF9' }}>读取变形后顶点</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 4, lineHeight: 1.5 }}>从依赖图读取蒙皮计算结果，与视口显示一致</Text>
+                </Box>
+            </Box>
+            <Box style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+                <Box style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 26,
+                    background: 'rgba(139,92,246,0.15)',
+                    border: '1px solid rgba(139,92,246,0.6)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                }}>
+                    <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>3</Text>
+                </Box>
+                <Box style={{ flex: 1, padding: '14px 22px', background: '#131C2E', border: '1px solid #24344F', borderRadius: 10 }}>
+                    <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#E8EEF9' }}>写回基础形态键</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 4, lineHeight: 1.5 }}>形态键 value 先归零再读，表情数据不受污染</Text>
+                </Box>
+            </Box>
+            <Box style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+                <Box style={{
+                    width: 52,
+                    height: 52,
+                    borderRadius: 26,
+                    background: 'rgba(139,92,246,0.15)',
+                    border: '1px solid rgba(139,92,246,0.6)',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                }}>
+                    <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#A78BFA' }}>4</Text>
+                </Box>
+                <Box style={{ flex: 1, padding: '14px 22px', background: '#131C2E', border: '1px solid #24344F', borderRadius: 10 }}>
+                    <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#E8EEF9' }}>应用为静置姿态</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 4, lineHeight: 1.5 }}>当前姿态固化为新 rest，骨骼不会二次形变网格</Text>
+                </Box>
+            </Box>
+            <Box style={{
+                padding: '14px 22px',
+                background: 'rgba(139,92,246,0.08)',
+                border: '1px solid rgba(139,92,246,0.5)',
+                borderRadius: 10,
+            }}>
+                <Text style={{ fontSize: 15, color: '#E8EEF9' }}>
+                    <span style={{ fontWeight: 'bold', color: '#A78BFA' }}>转换零跳变</span>：修改器栈与表情数据全程保持原样，方案在 Blender 4.0 – 5.2 与真实工程验证通过
+                </Text>
+            </Box>
+        </Box>
+    </Box>
+</Slide>

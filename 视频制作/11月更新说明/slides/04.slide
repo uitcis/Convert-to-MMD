@@ -1,0 +1,61 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: '#0B1220',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: 1280,
+        height: 4,
+        background: 'linear-gradient(90deg, #22D3EE 0%, rgba(34,211,238,0.1) 100%)',
+    }} />
+    <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{
+            padding: '6px 20px',
+            background: 'rgba(34,211,238,0.10)',
+            border: '1px solid rgba(34,211,238,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>完善</Text>
+        </Box>
+        <Text style={{ fontSize: 26, fontWeight: 'bold', color: '#E8EEF9' }}>映射配套与界面优化</Text>
+    </Box>
+    <Box style={{
+        flexDirection: 'column',
+        gap: 20,
+        marginTop: 32,
+        height: 480,
+    }}>
+        <Box style={{
+            padding: 26,
+            background: '#131C2E',
+            border: '1px solid #24344F',
+            borderRadius: 12,
+        }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#E8EEF9' }}>日文 + 英文常用名表</Text>
+            <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>同时覆盖日文规范名与英文常用名，纯英文命名的骨架同样适用</Text>
+        </Box>
+        <Box style={{
+            padding: 26,
+            background: 'rgba(34,211,238,0.07)',
+            border: '1px solid rgba(34,211,238,0.45)',
+            borderRadius: 12,
+        }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>独立算法模块 · 22 项单元测试</Text>
+            <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>打分求解独立成纯算法模块，可离线单元测试，128 骨压力测试约 1 秒</Text>
+        </Box>
+        <Box style={{
+            padding: 26,
+            background: 'rgba(59,130,246,0.08)',
+            border: '1px solid rgba(59,130,246,0.45)',
+            borderRadius: 12,
+        }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#60A5FA' }}>界面优化</Text>
+            <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>主界面转换按钮区块上移到面板顶部，映射依据改为「查看依据」按钮打开文本报告</Text>
+        </Box>
+    </Box>
+</Slide>

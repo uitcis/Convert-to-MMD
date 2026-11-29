@@ -1,0 +1,82 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: '#0B1220',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: 1280,
+        height: 4,
+        background: 'linear-gradient(90deg, #3B82F6 0%, rgba(59,130,246,0.1) 100%)',
+    }} />
+    <Box style={{
+        flexDirection: 'row',
+        gap: 40,
+        alignItems: 'flex-start',
+        height: 600,
+    }}>
+        <Box style={{ width: 300, flexDirection: 'column', paddingTop: 8 }}>
+            <Box style={{
+                padding: '8px 22px',
+                background: 'rgba(59,130,246,0.12)',
+                border: '1px solid rgba(59,130,246,0.55)',
+                borderRadius: 10,
+                alignSelf: 'flex-start',
+            }}>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#60A5FA' }}>完善</Text>
+            </Box>
+            <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#E8EEF9', marginTop: 20, lineHeight: 1.25 }}>标准骨骼重建</Text>
+            <Text style={{ fontSize: 16, color: '#8FA5C8', marginTop: 16, lineHeight: 1.6 }}>坐标快照管理<br />膝盖预弯下限</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 20, alignContent: 'flex-start' }}>
+            <Box style={{
+                width: 396,
+                padding: 24,
+                background: '#131C2E',
+                border: '1px solid #24344F',
+                borderRadius: 12,
+                boxSizing: 'border-box',
+            }}>
+                <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#E8EEF9' }}>坐标独立快照</Text>
+                <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>骨骼坐标采用独立快照管理，重建后位置稳定不偏移</Text>
+            </Box>
+            <Box style={{
+                width: 396,
+                padding: 24,
+                background: '#131C2E',
+                border: '1px solid #24344F',
+                borderRadius: 12,
+                boxSizing: 'border-box',
+            }}>
+                <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#E8EEF9' }}>膝盖 0.5° 预弯</Text>
+                <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>弯曲不足的腿部自动校正到 179.5°，已有弯曲保持原样</Text>
+            </Box>
+            <Box style={{
+                width: 396,
+                padding: 24,
+                background: '#131C2E',
+                border: '1px solid #24344F',
+                borderRadius: 12,
+                boxSizing: 'border-box',
+            }}>
+                <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#E8EEF9' }}>骨骼链连续</Text>
+                <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>上身链与下肢链统一读取快照，重建后父子关系保持完整</Text>
+            </Box>
+            <Box style={{
+                width: 396,
+                padding: 24,
+                background: '#131C2E',
+                border: '1px solid #24344F',
+                borderRadius: 12,
+                boxSizing: 'border-box',
+            }}>
+                <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#E8EEF9' }}>VRM 骨骼预设</Text>
+                <Text style={{ fontSize: 15, color: '#8FA5C8', marginTop: 10, lineHeight: 1.55 }}>新增 VRMCTMMD 预设，覆盖 VRM 模型的骨骼命名差异</Text>
+            </Box>
+        </Box>
+    </Box>
+</Slide>

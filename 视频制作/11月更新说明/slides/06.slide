@@ -1,0 +1,69 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: 'radial-gradient(1200px 600px at 50% 40%, #14213A 0%, #0B1220 60%, #080D18 100%)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 70,
+        left: 70,
+        width: 180,
+        height: 1,
+        background: 'linear-gradient(90deg, #3B82F6 0%, transparent 100%)',
+        opacity: 0.6,
+    }} />
+    <Box style={{
+        position: 'absolute',
+        bottom: 70,
+        right: 70,
+        width: 180,
+        height: 1,
+        background: 'linear-gradient(270deg, #3B82F6 0%, transparent 100%)',
+        opacity: 0.6,
+    }} />
+    <Text style={{
+        fontSize: 56,
+        fontWeight: 'bold',
+        color: '#E8EEF9',
+        letterSpacing: 2,
+    }}>
+        Convert to <span style={{ color: '#3B82F6' }}>MMD</span>
+    </Text>
+    <Text style={{ fontSize: 22, color: '#8FA5C8', marginTop: 20, letterSpacing: 8 }}>
+        持续更新 · 感谢使用
+    </Text>
+    <Box style={{
+        flexDirection: 'row',
+        gap: 24,
+        marginTop: 56,
+        alignItems: 'center',
+    }}>
+        <Box style={{
+            padding: '14px 32px',
+            background: 'rgba(59,130,246,0.12)',
+            border: '1px solid rgba(59,130,246,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#E8EEF9' }}>
+                Gitee　<span style={{ color: '#60A5FA' }}>gitee.com/UITCIS/Convert-to-MMD</span>
+            </Text>
+        </Box>
+        <Box style={{
+            padding: '14px 32px',
+            background: 'rgba(34,211,238,0.10)',
+            border: '1px solid rgba(34,211,238,0.55)',
+            borderRadius: 10,
+        }}>
+            <Text style={{ fontSize: 19, fontWeight: 'bold', color: '#E8EEF9' }}>
+                B站　<span style={{ color: '#22D3EE' }}>space.bilibili.com/43768997</span>
+            </Text>
+        </Box>
+    </Box>
+    <Text style={{ fontSize: 16, color: '#8FA5C8', marginTop: 40, letterSpacing: 2 }}>
+        作者 UITCIS（空想幻灵）
+    </Text>
+</Slide>

@@ -1,0 +1,102 @@
+<Slide style={{
+    width: 1280,
+    height: 720,
+    padding: 60,
+    background: '#0B1220',
+    position: 'relative',
+}}>
+    <Box style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: 1280,
+        height: 4,
+        background: 'linear-gradient(90deg, #22D3EE 0%, rgba(34,211,238,0.1) 100%)',
+    }} />
+    <Box style={{
+        flexDirection: 'row',
+        gap: 40,
+        alignItems: 'flex-start',
+        height: 600,
+    }}>
+        <Box style={{ width: 340, flexDirection: 'column', paddingTop: 8 }}>
+            <Box style={{
+                padding: '8px 22px',
+                background: 'rgba(34,211,238,0.10)',
+                border: '1px solid rgba(34,211,238,0.55)',
+                borderRadius: 10,
+                alignSelf: 'flex-start',
+            }}>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#22D3EE' }}>新增</Text>
+            </Box>
+            <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#E8EEF9', marginTop: 20, lineHeight: 1.25 }}>自动骨骼映射</Text>
+            <Text style={{ fontSize: 16, color: '#8FA5C8', marginTop: 16, lineHeight: 1.6 }}>四类证据综合打分<br />回溯约束求解</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 20 }}>
+            <Box style={{ flexDirection: 'row', gap: 20 }}>
+                <Box style={{
+                    flex: 1,
+                    padding: 22,
+                    background: '#131C2E',
+                    border: '1px solid #24344F',
+                    borderRadius: 12,
+                    boxSizing: 'border-box',
+                }}>
+                    <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>名称</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 8, lineHeight: 1.5 }}>日文规范名 + 英文常用名分档匹配</Text>
+                </Box>
+                <Box style={{
+                    flex: 1,
+                    padding: 22,
+                    background: '#131C2E',
+                    border: '1px solid #24344F',
+                    borderRadius: 12,
+                    boxSizing: 'border-box',
+                }}>
+                    <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>拓扑</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 8, lineHeight: 1.5 }}>主链父子顺序与镜像关系约束</Text>
+                </Box>
+                <Box style={{
+                    flex: 1,
+                    padding: 22,
+                    background: '#131C2E',
+                    border: '1px solid #24344F',
+                    borderRadius: 12,
+                    boxSizing: 'border-box',
+                }}>
+                    <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>几何</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 8, lineHeight: 1.5 }}>骨骼高度、方向与长度综合比对</Text>
+                </Box>
+                <Box style={{
+                    flex: 1,
+                    padding: 22,
+                    background: '#131C2E',
+                    border: '1px solid #24344F',
+                    borderRadius: 12,
+                    boxSizing: 'border-box',
+                }}>
+                    <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#22D3EE' }}>权重</Text>
+                    <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 8, lineHeight: 1.5 }}>网格顶点组归属验证绑定关系</Text>
+                </Box>
+            </Box>
+            <Box style={{
+                padding: '20px 26px',
+                background: 'rgba(34,211,238,0.06)',
+                border: '1px solid rgba(34,211,238,0.4)',
+                borderRadius: 12,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#E8EEF9' }}>坐标推断左右轴</Text>
+                <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 6, lineHeight: 1.5 }}>由成对骨骼的坐标关系自动识别左右方向，横躺模型也能正确识别</Text>
+            </Box>
+            <Box style={{
+                padding: '20px 26px',
+                background: 'rgba(244,63,94,0.06)',
+                border: '1px solid rgba(244,63,94,0.4)',
+                borderRadius: 12,
+            }}>
+                <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#F87171' }}>低置信度留空标红</Text>
+                <Text style={{ fontSize: 14, color: '#8FA5C8', marginTop: 6, lineHeight: 1.5 }}>把握不足的字段不强行填写，映射依据可一键查看报告</Text>
+            </Box>
+        </Box>
+    </Box>
+</Slide>
