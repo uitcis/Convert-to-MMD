@@ -91,6 +91,11 @@ PRESET_DIR = os.path.join(
 # （实测 DNF 的 GDP Pelvis Scl 就低于 G TorsoBase），
 # 故不能拿来做高度序约束，否则会误杀正确候选。
 CENTER_HEIGHT_CHAINS = (
+    # 「上半身2 必须在 上半身 之上」这条不变量本身是对的（height_order_ok
+    # 用它否决候选，dev 单测覆盖）。出问题的是「校正步骤」拿 span×1%
+    # 的容差去改已经推导好的骨——Gley 的 Spine→Spine1 只差 2.3mm 就被
+    # 判成违规、把上半身2 改指到 Spine2。所以修的是
+    # _refine_center_by_height（跳过 derived 字段 + 查重），不是删这条约束。
     ("upper_body_bone", "upper_body2_bone"),
     ("upper_body2_bone", "neck_bone"),
     ("neck_bone", "head_bone"),
@@ -196,6 +201,53 @@ AUTO_COMPLETE_FIELDS = frozenset(
 NO_AUTO_MATCH_FIELDS = frozenset(
     [f"upper_body{i}_bone" for i in (2, 3, 4, 5)]
     + ["breast_parent_bone", "left_chest_bone", "right_chest_bone"]
+)
+
+
+# 字段优先级梯队（用户定义，2026-12-01）。
+#
+# 含义是「分配顺序 + 冲突裁决」，不是打分权重：每个字段自己的候选打分
+# 口径完全不变，只是高梯队先挑骨，低梯队不得抢走高梯队的最优骨。
+# 具体实现见 mapping_solve._solve_backtrack 的两处：
+#   ① sort_key 把 field_tier 放在最前 → 高梯队字段先进入搜索/贪心；
+#   ② 目标函数按 (梯队1, 梯队2, 梯队3, 梯队4) 字典序比较 → 高梯队
+#      多 0.01 分胜过低梯队多 10 分，所以「牺牲高梯队换低梯队总收益」
+#      的分配一定更差，不会被搜索选中。
+_FINGER_FIELD_PREFIXES = tuple(
+    f"{side}_{finger}" for side in ("left", "right")
+    for finger in ("thumb", "index", "middle", "ring", "pinky")
+)
+
+
+def field_tier(field):
+    """字段梯队：1 核心肢体 / 2 肩手手首手指 / 3 足先EX与下半身 / 4 其余。"""
+    name = field
+    if name in _TIER_ONE:
+        return 1
+    if name in _TIER_TWO or name.startswith(_FINGER_FIELD_PREFIXES):
+        return 2
+    if name in _TIER_THREE:
+        return 3
+    return 4
+
+
+# 第一梯队：上半身、首、頭、腕/ひじ、足/ひざ/足首
+_TIER_ONE = frozenset(
+    ["upper_body_bone", "neck_bone", "head_bone"]
+    + [f"{side}_{bone}_bone" for side in ("left", "right")
+       for bone in ("upper_arm", "lower_arm", "thigh", "calf", "foot")]
+)
+
+# 第二梯队：肩、手首（手指按前缀识别，见 field_tier）
+_TIER_TWO = frozenset(
+    [f"{side}_{bone}_bone" for side in ("left", "right")
+     for bone in ("shoulder", "hand")]
+)
+
+# 第三梯队：足先EX、下半身
+_TIER_THREE = frozenset(
+    ["lower_body_bone"]
+    + [f"{side}_toe_bone" for side in ("left", "right")]
 )
 
 PRIORITY_BONUS_MUST_MATCH = 0.18   # 无法补全的字段：保留价值奖励（原 0.15）
@@ -460,7 +512,14 @@ FINGER_ALIASES = {
 ALIAS_TOKENS = {
     "head_bone": [("head",)],
     "neck_bone": [("neck",)],
-    "upper_body_bone": [("spine",), ("torso",), ("abdomen",), ("upperbody",)],
+    # 2026-12-01 上半身 = 脊柱链最下面一节（腰/盆上），不是胸。
+    # chest 从上层别名里拿掉（它属于 上半身2）；waist 只给包含档，
+    # 不能进强别名——否则 Waist → Spine 这类骨架会把腰当上半身、
+    # 把真正的 Spine 挤掉（dev 单测 test_upper_body_chain_derived_from_neck_chain
+    # 覆盖了这个形态）。DNF 没有 spine 字样的骨，靠 waist 的包含档
+    # 加权重门槛（子树有权重）仍能选到 G Waist。
+    "upper_body_bone": [("spine",), ("torso",), ("abdomen",), ("upperbody",),
+                        ("waist",)],
     "upper_body2_bone": [("chest",), ("spine1",), ("upperchest",)],
     "upper_body3_bone": [("upperchest",), ("spine2",)],
     "upper_body4_bone": [("spine3",)],
@@ -507,10 +566,15 @@ ALIAS_TOKENS = {
 STRONG_ALIAS_TOKENS = {
     "head_bone": ("head",),
     "neck_bone": ("neck",),
+    # 2026-12-01 移除 chest：上半身是脊柱链最下面一节（腰），chest 属于
+    # 上半身2。上半身为空时不能拿胸顶替，要靠 waist 的包含档 + 权重门槛
+    # 选到躯干根（waist 不进强别名，避免抢掉 Waist → Spine 骨架里的 Spine）。
     "upper_body_bone": ("spine", "torso", "upperbody"),
     "upper_body2_bone": ("chest",),   # upperchest 归 upper_body3（见 AMBIGUOUS_PRIMARY）
     "hip_bone": ("hips", "pelvis"),
-    "lower_body_bone": ("lowerbody",),
+    # 2026-12-01 加 pelvis/hips：下半身就是骨盆，正牌骨（G Pelvis）必须
+    # 拿得到精确档，否则会被骨盆的缩放子骨 GD Pelvis Scl 抢走。
+    "lower_body_bone": ("lowerbody", "pelvis", "hips"),
     "left_shoulder_bone": ("shoulder",),
     "right_shoulder_bone": ("shoulder",),
     "left_upper_arm_bone": ("upperarm",),
@@ -569,6 +633,11 @@ FIELD_CHAIN_NEIGHBORS = {
 
 # 多个「非左右」字段共用的英文词：只给这里指定的主字段精确档，其余走 0.25。
 # 目的：避免 hips 同时给腰/下半身、chest 同时给上半身2/左右胸/胸親 而争同一根骨。
+#
+# chest 必须留在这里：_build_common_names() 依赖它给带侧别的胸骨
+# （Chest_L / Chest_R / LeftChest）生成精确档；删掉会让左右胸从 0.40
+# 掉到 0.25（dev 单测 test_english_common_names_exact_for_en_skeletons）。
+# 上半身不再收 chest 是靠 ALIAS/STRONG 里删词实现的，与本表无关。
 AMBIGUOUS_PRIMARY = {
     "center": "center_bone",
     "chest": "upper_body2_bone",
@@ -598,6 +667,16 @@ _CATEGORY_MATCH_CACHE = {}
 
 _RATIO_CACHE = {}
 
+# 2026-12-01 结构相关缓存（子树权重 / 同父辅助骨 / 正牌骨让位）。
+# 与上面几个纯名称缓存不同，这几项的结果取决于「权重与父子结构」，
+# 同名骨在不同模型里可能结论不同，所以必须在换模型时清空——
+# 由 invalidate_preset_cache() 统一处理。
+_SUBTREE_WEIGHT_CACHE = {}
+
+_SUPPORT_SIBLING_CACHE = {}
+
+_MAIN_BONE_PRECEDENCE_CACHE = {}
+
 # 缓存的输入是骨名，跨模型会累加；超限整体清空即可，不清也不会算错。
 _CACHE_LIMIT = 40000
 
@@ -609,7 +688,8 @@ def _trim_caches():
         return
     for cache in (_NORM_CACHE, _TOKENS_CACHE, _SUPPORT_BONE_CACHE,
                   _CATEGORY_MATCH_CACHE, _RATIO_CACHE,
-                  _NAME_SCORE_CACHE):
+                  _NAME_SCORE_CACHE, _SUBTREE_WEIGHT_CACHE,
+                  _SUPPORT_SIBLING_CACHE, _MAIN_BONE_PRECEDENCE_CACHE):
         cache.clear()
 
 
@@ -938,4 +1018,9 @@ def invalidate_preset_cache():
     global _PRESET_STATS
     _PRESET_STATS = None
     _NAME_SCORE_CACHE.clear()
+    # 结构相关缓存依赖权重与父子关系，换模型必须清空，否则同名骨会沿用
+    # 上一个模型的结论（实测：同一会话连续映射两个模型时会串味）。
+    _SUBTREE_WEIGHT_CACHE.clear()
+    _SUPPORT_SIBLING_CACHE.clear()
+    _MAIN_BONE_PRECEDENCE_CACHE.clear()
 

@@ -33,9 +33,12 @@ try:
     Z_BANDS,
     _CATEGORY_MATCH_CACHE,
     _CHAIN_CATEGORIES,
+    _MAIN_BONE_PRECEDENCE_CACHE,
     _NAME_SCORE_CACHE,
     _RATIO_CACHE,
+    _SUBTREE_WEIGHT_CACHE,
     _SUPPORT_BONE_CACHE,
+    _SUPPORT_SIBLING_CACHE,
     _TORSO_WORDS,
     _band_score,
     _category,
@@ -71,9 +74,12 @@ except ImportError:  # 独立导入（sys.path 含 tools/）
     Z_BANDS,
     _CATEGORY_MATCH_CACHE,
     _CHAIN_CATEGORIES,
+    _MAIN_BONE_PRECEDENCE_CACHE,
     _NAME_SCORE_CACHE,
     _RATIO_CACHE,
+    _SUBTREE_WEIGHT_CACHE,
     _SUPPORT_BONE_CACHE,
+    _SUPPORT_SIBLING_CACHE,
     _TORSO_WORDS,
     _band_score,
     _category,
@@ -105,12 +111,16 @@ def name_contribution(field, bone_name, stats):
     norm = _normalize(bone_name)
     if not norm:
         return 0.0, ""
-    key = (field, norm)
+    table = stats.get(field, {})
+    # 缓存 key 必须带预设表签名：同一骨名在不同预设/不同模型的 stats 下表
+    # 现不同（dev 单测会直接传自定义 stats）。只按 (field, norm) 缓存会把
+    # 上一个模型的结论泄漏到下一个——实测会让 Spine 在别的用例里拿到
+    # lower_body_bone 的 0.40 精确档，进而触发「高度顺序冲突」把上半身丢空。
+    key = (field, norm, frozenset(table))
     cached = _NAME_SCORE_CACHE.get(key)
     if cached is not None:
         return cached
 
-    table = stats.get(field, {})
     if norm in table:
         result = (NAME_EXACT, "名称精确匹配")
         _NAME_SCORE_CACHE[key] = result
@@ -342,6 +352,13 @@ def chain_relation_violated(field, feature, features):
 SUPPORT_BONE_TOKENS = frozenset((
     "scl", "scale", "twist", "socket", "dummy", "helper", "offset",
     "shape",
+    # 2026-12-01 补：绑定/修正类辅助骨（rig / fix）。实测被抢过的形态——
+    # Female000 的 head_scale_fix 抢走 センター、GuYu 的 uppe0FaceRig 抢走
+    # センター。刻意不收 bend / twist：DAZ Genesis 的 lShldrBend、
+    # lThighBend、lThighTwist 是**真实变形骨**，收进来会把 DAZ 的
+    # 上腕/大腿整列清空（实测 GuYu 的 左ひじ 从 lForearmBend 退化成
+    # lShldrTwist）。
+    "rig", "fix",
 ))
 
 
@@ -369,6 +386,16 @@ def _has_limb_semantics(features, stats):
     阈值取包含档：编辑距离给的零头分（「左手」对 hand 得 0.075）不算
     证据，否则部分命名的骨架会被误判成语义骨架，回头把几何候选全卡死。
     """
+    # 快路径：先用纯 token 的别名匹配预扫一遍（不碰 difflib）。
+    # 别名命中本身就意味着名称档 ≥ NAME_CONTAINS，判定语义与下面完全一致，
+    # 但省掉编辑距离——实测 DNF（715 骨）这一项占 solve 总耗时约 43%。
+    for feature in features.values():
+        tokens = _tokens(feature.name)
+        for field in _LIMB_PROBE_FIELDS:
+            if _alias_hit(field, tokens):
+                return True
+    # 慢路径：别名全不命中时，才用包含档复核。这段还能覆盖「预设表里有
+    # 精确同名」这类别名表没收录的写法。
     for feature in features.values():
         for field in _LIMB_PROBE_FIELDS:
             if name_contribution(field, feature.name, stats)[0] >= NAME_CONTAINS:
@@ -644,13 +671,33 @@ def weight_height_interval(feature):
 
 
 
-# 零权重仍可竞争主骨字段的类别：只收四肢长骨段。这类骨的蒙皮权重常被
-# 挂到同段的 twist / 形变子骨上（UE、王者荣耀系），主骨自身权重为 0。
+# 零权重仍可竞争主骨字段的类别。
+#
+# 历史上只收四肢长骨段（upper_arm / lower_arm / thigh / calf），因为
+# UE、王者荣耀系把权重挂在 twist 子骨上，主骨自身权重为 0。
+#
+# 2026-12-01 扩展到整个主躯干链 + 肩 + 脚 + 手：DNF / UE / Biped 系骨架
+# 的常态是「主骨架 = FK 控制链（权重全 0），真正带权重的是 Scl / Twist
+# 子骨」。如果只豁免四肢，主躯干链（G Chest / G Neck / G Head）会全部被
+# weight_gate 否决，只剩下有权重的 Scl 版本能竞争——导致：
+#   1. upper_body_bone 整列空（G Chest wt=0.00 被否决）
+#   2. head_bone 被 GD Head Scl 抢走（但 Scl 是辅助骨不该是主骨）
+#   3. neck_bone 被头发挂点 GDU HairPin A3 劫持（名字 0 分 + 拓扑几何过）
+# 扩展后，主躯干骨能进候选池，同同父下的 Scl 辅助骨会被
+# _shadowed_by_main_bone 检测到主骨存在而自动让位。
+#
 # 手指**不在此列**：手指骨本身就是形变骨，没有权重说明这一节真的不驱动
 # 网格（实测 PMX 骨架左小指四节全为 0，右手有 334 个顶点）。这类骨保持
-# 留空由用户手填，不放行——否则会把不形变的骨填进手指字段，看起来填满
-# 了却是废的。
-_WEIGHTLESS_EXEMPT_CATEGORIES = ("upper_arm", "lower_arm", "thigh", "calf")
+# 留空由用户手填，不放行。
+_WEIGHTLESS_EXEMPT_CATEGORIES = (
+    "upper_arm", "lower_arm", "thigh", "calf",
+    "shoulder", "upper_body", "torso", "hip",
+    "neck", "head", "foot", "hand",
+    # 2026-12-01 加 toe / eye：这两节在 DNF / Biped 系里同样是「零权重
+    # 正牌骨 + 有权重的 Scl 子骨」。正牌骨（G Toe L、G Eye L）权重为 0，
+    # 不豁免就会被否决，只剩小腿缩放骨 / 眼皮褶去抢字段。
+    "toe", "eye",
+)
 
 
 def _is_parent_of_weighted_bone(feature, features):
@@ -667,6 +714,240 @@ def _is_parent_of_weighted_bone(feature, features):
         if child is not None and child.weight_sum > 0:
             return True
     return False
+
+
+# 2026-12-01 新增：
+#   ① 子树权重 / 同父辅助骨权重 —— 放行零权重的正牌躯干骨与末端骨；
+#   ② 正牌骨优先 —— 辅助骨（Scl/Twist）不得顶替同侧正牌骨；
+#   ③ 眼睛附属骨排除 —— 眼皮褶 / 眼窝不是眼球。
+# 三个缓存定义在 mapping_common，随 invalidate_preset_cache() 一起清空。
+_EYE_PART_TOKENS = frozenset(("fold", "crease", "lid", "lash", "brow",
+                              "socket", "base"))
+
+
+def _subtree_has_weight(feature, features, depth=0):
+    """子树（含自身）里是否存在带蒙皮权重的骨。
+
+    DNF / Biped 的躯干链是「零权重 FK 骨 → 权重挂在链深处的 Scl 子骨」：
+    G Waist(wt 0) → G Stomach(0) → G Chest(0) → GD Chest Scl(wt>0)。
+    直接父级判断看不到这种权重，会把整条真脊柱挡在候选池外。
+    """
+    if not features:
+        return False
+    if depth == 0:
+        cached = _SUBTREE_WEIGHT_CACHE.get(feature.name)
+        if cached is not None:
+            return cached
+    result = feature.weight_sum > 0
+    if not result and depth < 16:
+        for child_name in getattr(feature, "children", ()) or ():
+            child = features.get(child_name)
+            if child is not None and _subtree_has_weight(child, features, depth + 1):
+                result = True
+                break
+    if depth == 0:
+        _SUBTREE_WEIGHT_CACHE[feature.name] = result
+    return result
+
+
+def _support_sibling_with_alias(field, feature, features):
+    """同父下是否有「带权重的辅助骨」，且辅助骨名字命中该字段的别名。
+
+    末端骨（脚趾、脚）常见形态：正牌骨 G Toe L 本身零权重且无子骨，
+    权重全挂在同父的 GD Toe Scl L(578) 上。这种骨也是该字段的真身。
+    """
+    if not features:
+        return False
+    key = (field, feature.name)
+    cached = _SUPPORT_SIBLING_CACHE.get(key)
+    if cached is not None:
+        return cached
+    result = False
+    parent = features.get(feature.parent) if feature.parent else None
+    if parent is not None:
+        words = set()
+        for group in ALIAS_TOKENS.get(field, ()):
+            words.update(group)
+        for sib_name in getattr(parent, "children", ()) or ():
+            if sib_name == feature.name:
+                continue
+            sib = features.get(sib_name)
+            if sib is None or sib.weight_sum <= 0:
+                continue
+            if not _is_support_bone_name(sib_name):
+                continue
+            norm = _normalize(sib_name)
+            if any(w in norm for w in words):
+                result = True
+                break
+    _SUPPORT_SIBLING_CACHE[key] = result
+    return result
+
+
+# 只在这些类别里执行「辅助骨必须让位给正牌骨」：脚趾与躯干（上/下半身）。
+# 不扩大到四肢，避免影响 Scl 子骨才是唯一形变骨的 UE 系骨架。
+# 2026-12-01 从 ("toe", "torso") 扩到四肢与中心：
+#   arm    —— GuYu 的 lShldrBend 抢走上腕、Female000 的
+#             c_arm_twist_offset 抢走左腕（正牌 arm.l 存在）
+#   leg    —— GuYu 的 lThighTwist 抢走大腿
+#   center —— Female000 的 head_scale_fix、GuYu 的 uppe0FaceRig 抢走 センター
+# 判定本身仍是「同侧存在命中该字段别名的非辅助骨 → 辅助骨整体不参选」，
+# 没有正牌骨时辅助骨照样能当选，不会把模型改坏。
+# 2026-12-01 从 ("toe", "torso") 扩到四肢与中心。
+# 注意这里的名字必须是 _category() 的返回值（arm 类的类别名是
+# upper_arm / lower_arm / shoulder / hand，不是笼统的 "arm"；
+# センター/グルーブ 归 "control"）。
+# 肩/手首**故意不收**：DNF 实测只有「GD Clavicle Scl」这种辅助骨可填，
+# 收进来会让左右肩整列变空（56→54），没有任何模型因此变好。
+_MAIN_BONE_PRECEDENCE_CATEGORIES = ("toe", "torso", "control",
+                                    "upper_arm", "lower_arm",
+                                    "thigh", "calf", "foot")
+
+
+def _plausible_height(field, feature, ctx):
+    """候选骨的高度是否落在该字段的合理区间（用于「让位」的前置判断）。"""
+    band = Z_BANDS.get(field)
+    if not band:
+        return True
+    try:
+        low, high = band
+    except (TypeError, ValueError):
+        # 个别字段的 Z_BANDS 是单值（容差），不是区间，直接放行。
+        return True
+    span = ctx.get("span") or 0.0
+    head = getattr(feature, "head", None)
+    up_index = ctx.get("up_axis")
+    if not isinstance(up_index, int):
+        up_index = 2
+    if head is None or span <= 0:
+        return True
+    z_min = ctx.get("z_min") or 0.0
+    z_pct = (head[up_index] - z_min) / span
+    return low <= z_pct <= high
+
+
+def _support_outranked_by_main(field, feature, features, ctx):
+    """辅助骨（Scl / Twist / Socket…）不得压过同侧的正牌主骨。
+
+    DNF 实测：
+      - 左足先EX 字段被小腿缩放骨 GD CalfLow Scl L 抢走，
+        真正的脚趾骨 G Toe L 因为零权重被门槛否决；
+      - 下半身 字段被骨盆缩放子骨 GD Pelvis Scl 抢走，
+        正牌 G Pelvis 同样零权重被否决。
+    判据：同侧存在名字命中该字段别名、且不是辅助骨的主骨 → 辅助骨不参选。
+    侧别用侧轴符号判断（中轴骨 x≈0，两侧不互相干扰）。
+    """
+    if not features or not _is_support_bone_name(feature.name):
+        return False
+    if _category(field) not in _MAIN_BONE_PRECEDENCE_CATEGORIES:
+        return False
+    key = (field, feature.name)
+    cached = _MAIN_BONE_PRECEDENCE_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    words = set()
+    for group in ALIAS_TOKENS.get(field, ()):
+        words.update(group)
+    words.update(STRONG_ALIAS_TOKENS.get(field, ()))
+
+    axis = ctx.get("side_axis")
+    if not isinstance(axis, int):
+        axis = 2
+    sign = 0
+    head = getattr(feature, "head", None)
+    if head is not None:
+        value = head[axis]
+        sign = 1 if value > 1e-6 else (-1 if value < -1e-6 else 0)
+
+    result = False
+    for other in features.values():
+        if other.name == feature.name or _is_support_bone_name(other.name):
+            continue
+        if not any(w in _normalize(other.name) for w in words):
+            continue
+        if sign:
+            other_head = getattr(other, "head", None)
+            if other_head is not None:
+                other_value = other_head[axis]
+                other_sign = 1 if other_value > 1e-6 else (
+                    -1 if other_value < -1e-6 else 0)
+                if other_sign and other_sign != sign:
+                    continue
+        result = True
+        break
+
+    # 2026-12-01 兜底：名字对不上时按类属判断（只针对「中心」字段）。
+    # Female000 的 c_root.x、GuYu 的 hip.R 都是明确的躯干根骨，但别名词
+    # 里没有它们，辅助骨（head_scale_fix / uppe0FaceRig）就照样当选。
+    # 四肢刻意**不做**几何兜底：DAZ 的 Bend/Twist 是真实变形骨，按距离
+    # 判定会把 lForearmBend 误伤成 lShldrTwist（实测过）。
+    if not result and _category(field) == "control":
+        for other in features.values():
+            if other.name == feature.name or _is_support_bone_name(other.name):
+                continue
+            norm = _normalize(other.name)
+            if any(w in norm for w in ("root", "center", "body", "hip",
+                                       "pelvis", "waist")):
+                result = True
+                break
+
+    _MAIN_BONE_PRECEDENCE_CACHE[key] = result
+    return result
+
+
+def _is_eye_part_bone(name):
+    """眼皮 / 眼窝 / 睫毛这类「眼睛附属骨」不是眼球本体。
+
+    MMD 左目/右目 是眼球旋转骨；DNF 的 GD EyeFold L（眼皮褶，权重 156）
+    名字含 eye、也有权重，会以高拓扑分抢走字段。
+    眼球本体在 DNF 叫 G Eye L（零权重、子骨 GD Pupil L 带权重）。
+
+    用 token 级匹配（不是子串），避免 solid / slider / brown 这类词误伤；
+    "G EyeBase L" 会被拆成 eye + base 两个 token，命中 base。
+    """
+    tokens = _tokens(name)
+    joined = set(tokens)
+    for index in range(len(tokens) - 1):
+        joined.add(tokens[index] + tokens[index + 1])
+    return any(token in joined for token in _EYE_PART_TOKENS)
+
+
+def _has_proper_eye_bone(field, feature, features, ctx):
+    """同侧是否存在「非附属」的眼球骨。
+
+    只有存在正牌眼球骨时才排除眼皮/眼窝，避免把「唯一眼球骨就叫
+    EyeBase」的骨架整列清空。侧别用侧轴符号判断。
+    """
+    if not features:
+        return False
+    words = set()
+    for group in ALIAS_TOKENS.get(field, ()):
+        words.update(group)
+    axis = ctx.get("side_axis")
+    if not isinstance(axis, int):
+        axis = 2
+    sign = 0
+    head = getattr(feature, "head", None)
+    if head is not None:
+        value = head[axis]
+        sign = 1 if value > 1e-6 else (-1 if value < -1e-6 else 0)
+    for other in features.values():
+        if other.name == feature.name or _is_eye_part_bone(other.name):
+            continue
+        if not _alias_hit(field, _tokens(other.name)):
+            continue
+        if sign:
+            other_head = getattr(other, "head", None)
+            if other_head is not None:
+                other_value = other_head[axis]
+                other_sign = 1 if other_value > 1e-6 else (
+                    -1 if other_value < -1e-6 else 0)
+                if other_sign and other_sign != sign:
+                    continue
+        return True
+    return False
+
 
 
 def weight_gate_violated(field, feature, ctx, features=None):
@@ -687,12 +968,25 @@ def weight_gate_violated(field, feature, ctx, features=None):
         # 权重挂在上臂、小臂的 twist / 形变子骨上，解剖主骨本身权重为 0
         # ——upperarm_l 权重 0，upperarm_twist_01_l 1308，导致整条手臂链
         # 被这条门槛全部否决、重建阶段因缺左腕/右腕直接拒绝。
-        # 只对四肢长骨段放行，且要求它是有权重骨的直接父级（见上）。
-        # 躯干零权重骨（Spine 这类控制骨）仍按原规则否决，否则会让控制骨
-        # 顶替上半身。
+        #
+        # 2026-12-01 补充两类放行，都是为了「零权重正牌骨」能进候选池：
+        #   ③ 子树里有权重骨：躯干链（G Waist → G Stomach → G Chest →
+        #      GD Chest Scl）权重在链条深处的 Scl 上，直接父级没有权重。
+        #      DNF 的 G Waist / G Pelvis 因此被误杀。
+        #   ④ 同父下有带权重的辅助骨（Scl/Twist），且辅助骨名带同一字段
+        #      别名：脚趾这种末端骨（G Toe L 零权重、无子骨）权重全在
+        #      同父的 GD Toe Scl L 上。
+        # 零权重的控制骨（G Root / G COG / センター 类）不满足上述任一条件，
+        # 仍按原规则否决，不会顶替主骨。
         if (_category(field) in _WEIGHTLESS_EXEMPT_CATEGORIES
-                and _strong_alias_hit(field, _tokens(feature.name))
-                and _is_parent_of_weighted_bone(feature, features)):
+                and (_strong_alias_hit(field, _tokens(feature.name))
+                     # 躯干根骨允许用包含档（waist 这类词不进强别名，
+                     # 否则会抢掉 Waist → Spine 骨架里的 Spine）。
+                     or (_category(field) == "torso"
+                         and _alias_hit(field, _tokens(feature.name))))
+                and (_is_parent_of_weighted_bone(feature, features)
+                     or _subtree_has_weight(feature, features)
+                     or _support_sibling_with_alias(field, feature, features))):
             return False
         return True
     band = Z_BANDS.get(field)
@@ -752,7 +1046,13 @@ def score_candidate(field, feature, features, ctx):
     # 形变，不可能是任何一个字段的真身（合并进来的空壳骨架、绑定用占位骨
     # 都属于这一类）。纯 rig / 没有蒙皮数据的骨架不受此限。
     if ctx.get("has_skin_weights") and weightless_with_children(feature, features):
-        return None
+        # 2026-12-01 例外：零权重末端骨 + 同父有权重的辅助骨 = 真身。
+        # 脚趾就是这种形态：G Toe L 本身零权重也没有子骨，权重全在
+        # 同父的 GD Toe Scl L 上，按老规则它会被这条判成空壳骨。
+        if not (_category(field) in _WEIGHTLESS_EXEMPT_CATEGORIES
+                and _strong_alias_hit(field, _tokens(feature.name))
+                and _support_sibling_with_alias(field, feature, features)):
+            return None
     if side is not None and category == "chest":
         coord = feature.head[ctx["side_axis"]]
         if abs(coord) <= 1e-6 or (coord > 0) != (side == "L"):
@@ -805,6 +1105,14 @@ def score_candidate(field, feature, features, ctx):
         if torso_domain and feature.name not in torso_domain:
             return None
 
+    # 2026-12-01 控制骨不能是骨架根骨：MMD 的层级是
+    # 全ての親 → センター → グルーブ → 腰 → 上半身/下半身，
+    # センター/グルーブ/操作中心 必须挂在「全ての親」之下。
+    # DNF 实测：上半身改判到 G Waist 后，グルーブ 的空位被根骨
+    # 21A Body（无父级）顶上，层级倒置到「全ての親」之上。
+    if category == "control" and feature.parent is None:
+        return None
+
     # 上肢字段的候选必须在同侧上肢域内。域 = 手掌骨子树 + 沿父链向上的
     # 手臂骨（到贴近中轴处停），见 _compute_arm_domains。没有这条约束时，
     # 上臂/小臂/手的候选会退化成「同侧、同高度的任意骨」——蒂法实测把
@@ -823,7 +1131,11 @@ def score_candidate(field, feature, features, ctx):
         leg_side = "left" if side == "L" else "right"
         domain = leg_domains.get(leg_side)
         if domain and feature.name not in domain:
-            return None
+            # 2026-12-01 脚趾是末端骨，区域拟合只收了带权重的那几节
+            # （GD Foot L 在域内，零权重的 G Toe L 不在）。父级在域内
+            # 就说明这根末端骨挂在本侧腿上，不能因为它是零权重叶子出局。
+            if not (category == "toe" and feature.parent in domain):
+                return None
 
     if category == "finger":
         domain = (ctx.get("finger_domains") or {}).get(
@@ -843,6 +1155,16 @@ def score_candidate(field, feature, features, ctx):
         return None
     # 同父下有正牌主骨时，辅助骨让位
     if _shadowed_by_main_bone(field, feature, features):
+        return None
+    # 2026-12-01：同侧存在正牌主骨时，辅助骨（Scl/Twist）整体不参选。
+    # 与上一条的区别：上一条只看同一父骨下的兄弟，这条按字段类别全局判，
+    # 因为 DNF 的小腿缩放骨（GD CalfLow Scl L）与脚趾骨（G Toe L）不同父。
+    if _support_outranked_by_main(field, feature, features, ctx):
+        return None
+    # 2026-12-01：眼皮褶 / 眼窝 / 睫毛不是眼球，不能占 左目/右目。
+    # 前提是同侧存在正牌眼球骨，否则唯一眼球骨叫 EyeBase 的骨架会被清空。
+    if (_category(field) == "eye" and _is_eye_part_bone(feature.name)
+            and _has_proper_eye_bone(field, feature, features, ctx)):
         return None
     # 权重只作门槛：无蒙皮不能竞争主骨字段，质心明显越界则否决
     if weight_gate_violated(field, feature, ctx, features):
@@ -882,6 +1204,11 @@ def score_candidate(field, feature, features, ctx):
 # 判「上半身的父链上还有没有脊柱/胸腔骨」时用的词表。
 # 刻意不收 "body"：XPS 系骨架常有一根叫 Body 的根骨，收进来会把
 # 任何候选都误杀，上半身整列空掉。
+# 2026-12-01 不补 waist / stomach / 腰 / 腹：Waist → Spine 这类骨架里
+# Spine 的父级就是 Waist，补进来会把正确的 Spine 否决、整链下移一节
+# （dev 单测 test_upper_body_chain_derived_from_neck_chain）。
+# DNF 那种没有 spine 字样的骨架靠 waist 的包含档 + 权重门槛解决，
+# 不依赖祖先规则。pelvis / hips 同样不收：它是这条链允许的下边界。
 _SPINE_ANCESTOR_TOKENS = ("spine", "chest", "torso", "ribcage", "sternum",
                           "上半身", "胸", "背")
 

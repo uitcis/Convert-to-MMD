@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import traceback
 from collections import defaultdict
 from difflib import SequenceMatcher
 try:
@@ -23,11 +24,17 @@ try:
     SPARE_CANDIDATE_SCORE,
     TOPO_MAX,
     _CHAIN_INDEX,
+    _CATEGORY_MATCH_CACHE,
+    _category,
     _FINGER_FIELD_SET,
+    _MAIN_BONE_PRECEDENCE_CACHE,
+    _SUBTREE_WEIGHT_CACHE,
+    _SUPPORT_SIBLING_CACHE,
     _trim_caches,
     center_bone_rank,
     field_bonus,
     field_label,
+    field_tier,
     finger_segment,
     load_preset_stats,
     priority_tier,
@@ -48,11 +55,17 @@ except ImportError:  # 独立导入（sys.path 含 tools/）
     SPARE_CANDIDATE_SCORE,
     TOPO_MAX,
     _CHAIN_INDEX,
+    _CATEGORY_MATCH_CACHE,
+    _category,
     _FINGER_FIELD_SET,
+    _MAIN_BONE_PRECEDENCE_CACHE,
+    _SUBTREE_WEIGHT_CACHE,
+    _SUPPORT_SIBLING_CACHE,
     _trim_caches,
     center_bone_rank,
     field_bonus,
     field_label,
+    field_tier,
     finger_segment,
     load_preset_stats,
     priority_tier,
@@ -241,6 +254,13 @@ def _solve_backtrack(candidates, field_order, features, ctx):
     def sort_key(field):
         segment = finger_segment(field)
         return (
+            # 2026-12-01 用户定义的字段梯队（硬优先级）：
+            #   1 上半身/首/頭/腕/ひじ/足/ひざ/足首
+            #   2 肩/手首/手指
+            #   3 足先EX/下半身
+            #   4 其余（センター/グルーブ/腰/目/胸/上半身2~5…）
+            # 放在最前面：高梯队先挑骨，低梯队只能拿剩下的。
+            field_tier(field),
             # 核心骨（面板带 * 的 MMD 必需骨）**跨层级**优先拿候选骨。
             # 必须放在层级之前：只做「同层内优先」不够——扩展骨
             # （センター/グルーブ/腰/下半身）在 center/torso 层，
@@ -273,21 +293,32 @@ def _solve_backtrack(candidates, field_order, features, ctx):
     for field in order:
         best = max(c["score"] for c in candidates[field])
         gains.append(best + FILL_BONUS + field_bonus(field))
+    # 每个字段的收益记到它所属梯队上，目标函数按 (梯队1, 梯队2, 梯队3, 梯队4)
+    # 的字典序比较——高梯队多拿 0.01 分，胜过低梯队多拿 10 分。
+    tier_of = [field_tier(field) for field in order]
 
     # 上界不能逐字段求和：同一根骨只能分给一个字段。若剩余 L 个字段
     # 的候选骨并集只有 U 根（L > U），实际最多填 U 个字段。
     # 服装/头发这类骨架常是十几个字段抢三五根骨（Flex_Bra 16 骨、
     # Nyao Tail 23 骨），简单求和得上界 15 分而最优解只有 4 分，
     # 虚高 4 倍 → 剪枝永不触发，200k 节点跑满。
-    remaining = [0.0] * (count + 1)
+    #
+    # 2026-12-01 改为按梯队分别求上界（仍是同一个骨架容量思路，只是
+    # 每梯队单独算一次），这样字典序剪枝依旧成立：每个梯队各自的可达
+    # 上限都被高估，逐项求和得到的分量上界一定支配真实完成情况。
+    remaining = [(0.0, 0.0, 0.0, 0.0)] * (count + 1)
     suffix_bones = [frozenset()] * (count + 1)
     for index in range(count - 1, -1, -1):
         suffix_bones[index] = (
             suffix_bones[index + 1]
             | frozenset(c["bone"] for c in candidates[order[index]]))
-        pool = sorted(gains[index:], reverse=True)
-        capacity = min(len(pool), len(suffix_bones[index]))
-        remaining[index] = sum(pool[:capacity])
+        sums = [0.0, 0.0, 0.0, 0.0]
+        for tier in (1, 2, 3, 4):
+            pool = sorted((gains[i] for i in range(index, count)
+                           if tier_of[i] == tier), reverse=True)
+            capacity = min(len(pool), len(suffix_bones[index]))
+            sums[tier - 1] = sum(pool[:capacity])
+        remaining[index] = (sums[0], sums[1], sums[2], sums[3])
 
     # 先按同一顺序求一个贪心解当保底下界：搜索被节点上限截断时也有结果，
     # 且强下界能让后续剪枝提前生效。
@@ -309,8 +340,16 @@ def _solve_backtrack(candidates, field_order, features, ctx):
             greedy[field] = candidate
             greedy_used.add(bone)
             break
-    best_value = sum(c["score"] + FILL_BONUS + field_bonus(f)
-                     for f, c in greedy.items())
+
+    def tier_vector(items):
+        """把 {field: candidate} 折算成 (梯队1..4 得分和) 的字典序键。"""
+        sums = [0.0, 0.0, 0.0, 0.0]
+        for field, cand in items.items():
+            sums[field_tier(field) - 1] += cand["score"] + FILL_BONUS + \
+                field_bonus(field)
+        return (sums[0], sums[1], sums[2], sums[3])
+
+    best_value = tier_vector(greedy)
     best_assignment = dict(greedy)
     nodes = [0]
 
@@ -319,7 +358,12 @@ def _solve_backtrack(candidates, field_order, features, ctx):
         nodes[0] += 1
         if nodes[0] > MAX_SEARCH_NODES:
             return
-        if total + remaining[index] <= best_value:
+        # 字典序上界剪枝：先逐项相加（每项都是该梯队可达上界），
+        # 再按 (梯队1, 梯队2, 梯队3, 梯队4) 比较。任何完成情况都逐项
+        # 不超过这个上界，所以上界字典序 ≤ 当前最优时可以整体剪掉。
+        bound = remaining[index]
+        if ((total[0] + bound[0], total[1] + bound[1],
+             total[2] + bound[2], total[3] + bound[3]) <= best_value):
             return
         if index == len(order):
             if total > best_value:
@@ -330,6 +374,7 @@ def _solve_backtrack(candidates, field_order, features, ctx):
 
         field = order[index]
         gain = FILL_BONUS + field_bonus(field)
+        slot = tier_of[index] - 1
         for candidate in candidates.get(field, []):
             bone = candidate["bone"]
             if bone in used:
@@ -342,12 +387,15 @@ def _solve_backtrack(candidates, field_order, features, ctx):
                 continue
             assignments[field] = candidate
             used.add(bone)
-            dfs(index + 1, assignments, used, total + candidate["score"] + gain)
+            stepped = list(total)
+            stepped[slot] += candidate["score"] + gain
+            dfs(index + 1, assignments, used,
+                (stepped[0], stepped[1], stepped[2], stepped[3]))
             del assignments[field]
             used.remove(bone)
         dfs(index + 1, assignments, used, total)  # 允许留空
 
-    dfs(0, {}, set(), 0.0)
+    dfs(0, {}, set(), (0.0, 0.0, 0.0, 0.0))
     return best_assignment, nodes[0]
 
 
@@ -386,9 +434,18 @@ def _refine_center_by_height(assignments, candidates, features, ctx):
             # 违反：把较高那个字段改指到更高的候选骨
             for field, other_field in ((upper_field, lower_field),
                                        (lower_field, upper_field)):
+                # 由主链推导来的字段（上半身2~5 等）已经按链顺序排好，
+                # 这里再改会把它推到别的节上，并可能与同链字段撞车。
+                existing = assignments.get(field) or {}
+                if existing.get("derived"):
+                    continue
                 pool = candidates.get(field) or []
+                used = {c.get("bone") for f, c in assignments.items()
+                        if f != field}
                 best = None
                 for candidate in pool:
+                    if candidate.get("bone") in used:
+                        continue
                     feature = features.get(candidate["bone"])
                     if feature is None:
                         continue
@@ -410,7 +467,11 @@ def _refine_center_by_height(assignments, candidates, features, ctx):
 # 躯干语义关键词：主链上的过渡骨（脊柱/胸腔）常含这些词，
 # 而马尾、牙齿、挂件等辅助骨不含。
 _TORSO_SEMANTIC_TOKENS = ("spine", "chest", "torso", "ribcage", "sternum",
-                           "body", "上半身", "胸", "背", "spine")
+                           "body", "上半身", "胸", "背",
+                           # 2026-12-01 补过渡骨：DNF 的 G Stomach、
+                           # GuYu 的 abdomenUpper 都属于「上半身→首」之间的
+                           # 真实节段，不收进来会被当成杂骨排到链尾。
+                           "waist", "stomach", "abdomen", "belly")
 
 
 
@@ -421,8 +482,128 @@ def _is_torso_semantic(bone_name):
 
 
 
+def _derive_torso_by_geometry(assignments, features, ctx):
+    """按骨的头/尾位置补 首 → 上半身 → 下半身（只填空缺，不覆盖已有）。
+
+    判据就是「上一节的尾端连着下一节的头端」+ 高度合理 + 非辅助骨，
+    与名字无关，所以对 c_* / 0Sh0d0 这类看不出语义的命名同样有效。
+    """
+    span = ctx.get("span") or 0.0
+    up = ctx.get("up_axis")
+    if span <= 0 or not features:
+        return
+    up = up if isinstance(up, int) else 2
+    z_min = ctx.get("z_min") or 0.0
+    used = {c.get("bone") for c in assignments.values() if c.get("bone")}
+
+    def z_pct(feature):
+        return (feature.head[up] - z_min) / span
+
+    def assign(field, feature, reason):
+        if feature is None or field in assignments:
+            return
+        assignments[field] = {
+            "field": field, "bone": feature.name, "score": 0.60,
+            "parts": {"name": 0.0, "topo": 0.0, "geo": 0.6},
+            "reason": reason, "derived": "geometry_chain",
+        }
+        used.add(feature.name)
+
+    # 相对位置：若 B 的**尾端**几乎落在 A 的**头端**上，就认为 B 接在 A 之下
+    # （躯干是自下而上串起来的：下面那节的尾 = 上面那节的头）。
+    # 这张表与父子层级无关，只看几何衔接，所以控制绑定把 頭 挂到轨迹骨上
+    # 也能还原出「首 ← 胸 ← 腰」这条链。
+    def links_map(toler=0.06):
+        table = {}
+        for a in features.values():
+            head = getattr(a, "head", None)
+            if head is None:
+                continue
+            best, best_dist = None, span * toler
+            for b in features.values():
+                if b.name == a.name:
+                    continue
+                tail = getattr(b, "tail", None)
+                if tail is None:
+                    continue
+                # 只认在下面那节（尾端不高于当前头端）
+                if tail[up] > head[up] + 1e-6:
+                    continue
+                dist = math.dist(tail, head)
+                if dist < best_dist:
+                    best, best_dist = b.name, dist
+            table[a.name] = best
+        return table
+
+    def points_up(feature, min_ratio=0.35):
+        """骨的方向要大致朝上（躯干是竖直的，横向的挂件不算）。"""
+        length = math.dist(feature.head, feature.tail)
+        if length <= 1e-9:
+            return False
+        return (feature.tail[up] - feature.head[up]) / length >= min_ratio
+
+    table = links_map()
+    head_name = assignments.get("head_bone", {}).get("bone")
+
+    # 从頭往下沿「尾端接头端」走，得到一条竖直、落在躯干高度区间的骨链。
+    chain = []
+    visited = set()
+    cursor = table.get(head_name) if head_name else None
+    while cursor and cursor not in visited and len(chain) < 10:
+        visited.add(cursor)
+        feature = features.get(cursor)
+        if feature is None:
+            break
+        # 辅助骨/方向不对/高度不合理的环节只跳过，不终止整条链——
+        # 控制绑定里常夹着一个 head_scale_fix 这类修正骨。
+        if (_is_support_bone_name(feature.name) or not points_up(feature)
+                or not (0.25 <= z_pct(feature) <= 0.95)):
+            cursor = table.get(cursor)
+            continue
+        chain.append(feature)
+        cursor = table.get(cursor)
+
+    if chain and "neck_bone" not in assignments:
+        assign("neck_bone", chain[0], "相对位置推导：尾端接頭、方向朝上")
+    neck_name = assignments.get("neck_bone", {}).get("bone")
+    if "upper_body_bone" not in assignments:
+        rest = [b for b in chain if b.name != neck_name]
+        if rest:
+            assign("upper_body_bone", rest[0],
+                   "相对位置推导：尾端接首、方向朝上")
+
+    if "lower_body_bone" not in assignments:
+        # 下半身 = 大腿骨的共同父级；没有大腿时退化为「骨盆高度上最靠上的躯干骨」
+        pelvis = None
+        for side in ("left", "right"):
+            name = assignments.get(f"{side}_thigh_bone", {}).get("bone")
+            if name and name in features:
+                parent = features[name].parent
+                if parent and parent in features:
+                    pelvis = features[parent]
+                    break
+        if pelvis is None or pelvis.name in used:
+            pelvis = None
+            for other in features.values():
+                if other.name in used or _is_support_bone_name(other.name):
+                    continue
+                pct = z_pct(other)
+                if 0.35 <= pct <= 0.62 and points_up(other):
+                    if pelvis is None or z_pct(other) > z_pct(pelvis):
+                        pelvis = other
+        assign("lower_body_bone", pelvis, "相对位置推导：骨盆高度")
+
+
 def _post_complete(assignments, candidates, field_order, features, ctx):
     """回溯后的确定性补全：主链、上半身链、胸部父骨。"""
+    used = {c["bone"] for c in assignments.values()}
+
+    # 2026-12-01 父链断开时的几何兜底（先做，后面的链推导就能接上）。
+    # 控制绑定/动捕骨架常把 頭 直接挂在轨迹骨下（Female000 实测：
+    # head.x → head_scale_fix.x → c_traj → c_pos，整条链没有躯干骨），
+    # 纯父子关系推不出 首/上半身/下半身。这里改用骨位置：
+    # 上一节的**尾端** ≈ 下一节的**头端**，逐节往上接。
+    _derive_torso_by_geometry(assignments, features, ctx)
     used = {c["bone"] for c in assignments.values()}
 
     for parent_field, child_field in CHAIN_PAIRS:
@@ -455,13 +636,24 @@ def _post_complete(assignments, candidates, field_order, features, ctx):
                 break
             chain.append(current)
             current = features[current].parent if current in features else None
+        # 向上没走到上半身 → 说明两者不在同一条祖先链上（几何兜底补出来的
+        # 组合就是这种）。这时绝不能把「首的全部祖先」当成脊柱链去填
+        # 上半身2~5，否则会把根骨、控制骨塞进去。
+        seen, cursor = set(), features[neck_name].parent
+        while cursor and cursor not in seen:
+            seen.add(cursor)
+            cursor = features[cursor].parent if cursor in features else None
+        if upper_name not in seen:
+            chain = []
         chain.reverse()
         # 中间链里挑出「躯干语义」的骨（Spine/Chest/上半身 等），
         # 排除马尾、牙齿、挂件这类挂在同一区间的辅助骨。
-        preferred = [b for b in chain
-                     if _is_torso_semantic(b)]
-        fallback = [b for b in chain if b not in preferred]
-        ordered_chain = preferred + fallback
+        # 2026-12-01 保序：只过滤、不重排。原来是 preferred + fallback，
+        # 把语义词整体提前，DNF 的 [Stomach, Chest] 因此变成
+        # 上半身2=Chest / 上半身3=Stomach（反序），GuYu 的 abdomenUpper
+        # 被挤到上半身4。过滤后为空（整条链都是辅助骨）才退回原链。
+        preferred = [b for b in chain if _is_torso_semantic(b)]
+        ordered_chain = preferred if preferred else chain
         for index, field in enumerate(("upper_body2_bone", "upper_body3_bone",
                                        "upper_body4_bone", "upper_body5_bone")):
             if index >= len(ordered_chain):
@@ -485,8 +677,56 @@ def _post_complete(assignments, candidates, field_order, features, ctx):
     # 最后用相对位置校正中心骨的高度序
     try:
         _refine_center_by_height(assignments, candidates, features, ctx)
-    except Exception:
-        pass
+    except Exception as exc:
+        # 这一步只是「校正」，失败不该中断求解；但静默 pass 会让中心骨
+        # 莫名停在旧位置且没有任何线索，所以留痕给 solve 汇总。
+        traceback.print_exc()
+        ctx.setdefault("post_errors", []).append(
+            ("センター高度校正", f"{type(exc).__name__}: {exc}"))
+
+
+
+def _note_step_failure(low_conf, step, exc):
+    """后处理步骤抛异常：跳过该步，但把原因留在低置信列表里。
+
+    这几步都是「修正/补强」性质，失败不该让整次识别失败；但静默 pass 会让
+    字段莫名空着且没有任何线索。这里同时打印 traceback（Blender 控制台/
+    系统终端可见）并往 low_conf 里写一条带步骤名的说明，面板与报告里
+    能看到「哪一步没执行、为什么」。
+    """
+    traceback.print_exc()
+    low_conf.append((f"（{step}未执行）", 0.0,
+                     f"{type(exc).__name__}: {exc}"))
+
+
+def _enforce_unique_bones(filled, low_conf):
+    """终局断言：同一根骨只能归属一个字段。
+
+    镜像交换、肩链修复、兜底填充、左右镜像推导这几条分支各自都会改动
+    assignments，历史上没有统一校验；一旦两个字段指向同一根骨，重命名
+    阶段的重复校验会把**整次重命名**取消掉，用户只会看到「映射被拒绝」。
+    这里统一兜底：同骨多字段时保留分数最高的那个，其余置空并说明原因。
+    返回被清理的字段数。
+    """
+    owners = defaultdict(list)
+    for field, item in filled.items():
+        bone = (item or {}).get("bone")
+        if bone:
+            owners[bone].append(field)
+    removed = 0
+    for bone, fields in owners.items():
+        if len(fields) < 2:
+            continue
+        fields.sort(key=lambda f: filled[f].get("score", 0.0), reverse=True)
+        keep = fields[0]
+        for field in fields[1:]:
+            score = filled[field].get("score", 0.0)
+            filled.pop(field, None)
+            low_conf.append((field, score,
+                             "与 %s 重复指向同一根骨 %s，已留空"
+                             % (field_label(keep), bone)))
+            removed += 1
+    return removed
 
 
 
@@ -711,6 +951,12 @@ def _mirror_for(feature, features, ctx):
     return None
 
 
+def _assigned_bones(assignments, exclude_field=None):
+    """当前已被分配的骨名集合（可排除某个字段，用于换骨前查重）。"""
+    return {entry.get("bone") for field, entry in assignments.items()
+            if field != exclude_field and entry.get("bone")}
+
+
 def _enforce_side_height(assignments, features, ctx, low_conf, reported):
     """左右同名字段高度必须一致：不一致时用对侧骨的镜像补齐/替换。
 
@@ -737,6 +983,12 @@ def _enforce_side_height(assignments, features, ctx, low_conf, reported):
                                        else (right, left_field, left))
         keep_bone = features.get(keep["bone"])
         mirror = _mirror_for(keep_bone, features, ctx) if keep_bone else None
+        # 换镜像骨前查重：如果这根镜像骨已经被第三个字段占用，换过去就会出现
+        # 「两个字段指向同一根骨」，重命名阶段的重复校验会整次取消重命名。
+        # 这里宁可不换，退回到「弃用该侧」的保守分支。
+        if mirror is not None and mirror.name in _assigned_bones(assignments,
+                                                                drop_field):
+            mirror = None
         if mirror is not None:
             assignments[drop_field] = {
                 "bone": mirror.name,
@@ -798,6 +1050,12 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
     if not features:
         return {}, [], {}
     _trim_caches()
+    # 结构相关缓存按骨名索引，但结果取决于权重与父子结构：每次求解前
+    # 无条件清空。否则同一会话里连续映射两个模型（或连续构造多个假骨架）
+    # 会让同名骨沿用上一次的结论——原名 Waist→Spine 的单测就因此失败过。
+    _SUBTREE_WEIGHT_CACHE.clear()
+    _SUPPORT_SIBLING_CACHE.clear()
+    _MAIN_BONE_PRECEDENCE_CACHE.clear()
     if stats is None:
         stats = load_preset_stats(preset_dir) if preset_dir else load_preset_stats()
     ctx = _build_context(field_order, features, span, diagonal, z_min,
@@ -824,6 +1082,10 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
 
     low_conf = []
     reported = set()
+    # _post_complete 内部的异常在求解早期就发生了（那时 low_conf 还没建），
+    # 先暂存在 ctx 里，这里统一转成低置信说明，保证能看出来哪一步被跳过。
+    for step, detail in ctx.get("post_errors", ()):
+        low_conf.append((f"（{step}未执行）", 0.0, detail))
     if demoted_center is not None:
         field, reason = demoted_center
         reported.add(field)
@@ -835,25 +1097,28 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
     # 否则上臂字段留空，重建阶段会因缺左腕/右腕直接拒绝。
     try:
         _repair_upper_arm_chain(assignments, features, ctx)
-    except Exception:
-        pass
+    except Exception as exc:
+        _note_step_failure(low_conf, "上臂链修复", exc)
     # 成对高度顺序（比较法）：下半身不得高于上半身、首不得高于頭、大腿不得
     # 高于小腿……违反时弃掉分低的一条，而不是用绝对高度带卡候选。
     try:
         _enforce_height_order(assignments, features, ctx, low_conf, reported)
-    except Exception:
-        pass
+    except Exception as exc:
+        _note_step_failure(low_conf, "高度序校验", exc)
     # 左右同名字段高度一致：比较左右两侧，弃掉明显更高/更低的那一侧
     try:
         _enforce_side_height(assignments, features, ctx, low_conf, reported)
-    except Exception:
-        pass
+    except Exception as exc:
+        _note_step_failure(low_conf, "左右高度校验", exc)
 
     # 低置信度的赋值照常保留（用户要求「填上 + 标红警告」），只是标记出来
     # 供面板高亮。原先这里是直接丢弃，字段留空交给用户手填。
     filled = _mark_low_confidence(assignments, low_conf)
     _fill_remaining(field_order, filled, low_conf, reported, candidates,
                     spare_candidates, features, ctx)
+    # 终局断言：上面的各条分支都可能引入「两个字段指向同一根骨」。
+    # 这里统一清理，避免重命名阶段才发现并整次取消。
+    _enforce_unique_bones(filled, low_conf)
     result_stats = _build_stats(features, filled, low_conf, nodes, ctx)
     return filled, low_conf, result_stats
 
@@ -1007,6 +1272,14 @@ def _build_context(field_order, features, span, diagonal, z_min, up_axis,
     return ctx
 
 
+_LIMB_PROXIMAL_CATEGORIES = ("upper_arm", "lower_arm", "shoulder", "hand",
+                             "thigh", "calf", "foot", "toe")
+try:
+    from .mapping_score import _bone_matches_category, _is_support_bone_name
+except ImportError:
+    from mapping_score import _bone_matches_category, _is_support_bone_name
+
+
 def _build_candidates(field_order, features, ctx):
     """按字段生成正式候选与兜底候选池。"""
     candidates = {}
@@ -1040,6 +1313,32 @@ def _build_candidates(field_order, features, ctx):
                     field_spares.append(candidate)
         field_candidates.sort(key=lambda c: c["score"], reverse=True)
         field_spares.sort(key=lambda c: c["score"], reverse=True)
+        # 2026-12-01 同一字段里链上相邻两节同时入选时，保留近端那节。
+        # DAZ Genesis 的 lThighBend → lThighTwist 都是真实变形骨（不是辅助骨），
+        # 大腿应当取 Bend（靠骨盆）、ひざ取 Twist；不剔除远端那节时，
+        # 大腿会选到更靠中段的 Twist，整条腿错一节。
+        # 只在父骨分数不明显更低时剔除，避免把「父骨是髋/肩、子骨才是正主」
+        # 的情况误删。
+        if _category(field) in _LIMB_PROXIMAL_CATEGORIES:
+            kept = []
+            names = {c["bone"] for c in field_candidates}
+            category = _category(field)
+            for candidate in field_candidates:
+                feature = features.get(candidate["bone"])
+                parent = feature.parent if feature is not None else None
+                # 只处理「父子同类别」的相邻两节（如 lThighBend →
+                # lThighTwist）。父子跨类别时（Shoulder → UpperArm）不动，
+                # 否则会把大臂误删成肩。
+                if (parent in names
+                        and _bone_matches_category(parent, category)
+                        and _bone_matches_category(candidate["bone"],
+                                                   category)):
+                    parent_entry = next(c for c in field_candidates
+                                        if c["bone"] == parent)
+                    if parent_entry["score"] >= candidate["score"] - 0.10:
+                        continue
+                kept.append(candidate)
+            field_candidates = kept
         if field_candidates:
             best_scores[field] = field_candidates[0]["score"]
         candidates[field] = field_candidates[:MAX_CANDIDATES]
@@ -1236,6 +1535,30 @@ def _fill_remaining(field_order, filled, low_conf, reported, candidates,
         free = next((c for c in free_list
                      if chain_ok(field, c["bone"], filled, features, ctx)), None)
         topological_ok = free is not None
+        # 第一梯队宁可留空也不拿低分骨凑数：上半身/腕/足一旦错指，后续
+        # 重命名会按错位置重建整条链（实测 Female000 的上半身被兜底填成
+        # 头骨 head.x，反而比留空更误导人）。第一梯队是用户定义的硬优先，
+        # 这里同样给硬下限。
+        if ((field_tier(field) == 1 or field == "lower_body_bone")
+                and free is not None):
+            # 下半身是骨盆，不能出现在身体上半段：该 rig 没有骨盆骨时
+            # 兜底会拿头部骨来凑（实测 Female000 的 下半身=head.x）。
+            # 宁可留空，也不给一个位置明显错误的骨。
+            too_high = False
+            if field == "lower_body_bone":
+                feature = features.get(free["bone"])
+                head = getattr(feature, "head", None) if feature else None
+                span = ctx.get("span") or 0.0
+                up_index = ctx.get("up_axis")
+                if not isinstance(up_index, int):
+                    up_index = 2
+                if head is not None and span > 0:
+                    z_pct = (head[up_index] - (ctx.get("z_min") or 0.0)) / span
+                    too_high = z_pct > 0.60
+            if free["score"] < CONFIDENCE_THRESHOLD or too_high:
+                low_conf.append((field, free["score"],
+                                 "候选置信度不足，未自动填充"))
+                continue
         # 镜像优先：对侧字段已填的骨若有同名配对骨，那根骨的位置就是
         # 对侧骨的镜像，比按分数挑更可靠（左右对称是物理事实）。
         if free is not None and field.startswith(("left_", "right_")):
