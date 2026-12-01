@@ -259,9 +259,17 @@ def apply_armature_transforms(context, armature_obj=None):
         # transform_apply 只会改写静置骨骼数据，不会补偿姿势骨骼的位移/旋转，
         # 骨架带非静置姿势时直接应用缩放会让姿势偏移按 1/scale 放大（模型跑偏）。
         # 因此先记录每根骨骼在骨架空间的变形量，应用后按新静置姿态还原。
+        # 触发判据用 matrix_basis（真正存储的 loc/rot/scale），不用 pb.matrix 与
+        # matrix_local 推导：直接改骨骼数据（如脚本烘焙）后 pb.matrix 缓存可能
+        # 停留在旧静置姿态，推导会得出整骨架的假变形，把视觉方位错误还原。
+        # 记录前先 update_tag 强制姿势矩阵重算，保证 pb.matrix 与当前静置数据一致。
+        armature.update_tag()
+        context.view_layer.update()
         linear = armature.matrix_basis.to_3x3().to_4x4()
+        posed = any(not _is_identity_matrix(pose_bone.matrix_basis)
+                    for pose_bone in armature.pose.bones) if armature.pose else False
         pose_deforms = {}
-        if armature.pose:
+        if posed:
             for pose_bone in armature.pose.bones:
                 deform = pose_bone.matrix @ pose_bone.bone.matrix_local.inverted()
                 if not _is_identity_matrix(deform):

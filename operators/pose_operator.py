@@ -259,6 +259,20 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                     pose_bones[arm_bone_name].matrix_basis = Matrix.Identity(4)
             context.view_layer.update()
 
+            # 6b. 先清手臂链以外骨骼的局部姿态（暂存待恢复）。必须在旋转手臂之前：
+            #     旋转写回的是姿态空间矩阵（含父链变形），Blender 会分解成相对
+            #     父链的 basis；若父链（脊柱/锁骨等）带着既有姿势，后续清零时
+            #     basis 里的补偿项会让手臂视觉偏掉父链变形的角度，armature_apply
+            #     烘进静置的姿态随之不准。先清父链再旋转，写回即为精确目标。
+            arm_pose_names = {name for name in arm_bones.values() if name}
+            saved_basis = {
+                pb.name: pb.matrix_basis.copy()
+                for pb in pose_bones if pb.name not in arm_pose_names
+            }
+            for pb_name in saved_basis:
+                pose_bones[pb_name].matrix_basis = Matrix.Identity(4)
+            context.view_layer.update()
+
             # 7. 构造身体坐标系（校验阶段已确认可用，此处按变换后的矩阵重算）
             body_up, body_left, left_source, _ = _build_body_frame()
             body_fwd = body_left.cross(body_up).normalized()
@@ -346,18 +360,8 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                             "仅部分上臂完成转换，以下未处理：" +
                             "、".join(skipped_sides))
 
-            # 8. 记录手臂链以外骨骼的局部姿态：后续只把手臂链烘进静置，
-            #    避免把面部等其它骨骼的既有姿态一并写进静置姿态。
-            arm_pose_names = {name for name in arm_bones.values() if name}
-            saved_basis = {
-                pb.name: pb.matrix_basis.copy()
-                for pb in pose_bones if pb.name not in arm_pose_names
-            }
-            for pb_name in saved_basis:
-                pose_bones[pb_name].matrix_basis = Matrix.Identity(4)
-            context.view_layer.update()
-
             # 9. 把当前姿态烘进网格顶点（形态键 value / 修改器开关自动恢复）
+            #    （手臂链以外骨骼的姿态已在步骤 6b 清零，此处只会烘入手臂链）
             if meshes_with_armature:
                 context.view_layer.objects.active = obj
                 bpy.ops.object.mode_set(mode='OBJECT')
