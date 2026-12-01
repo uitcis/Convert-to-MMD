@@ -646,6 +646,10 @@ def weight_height_interval(feature):
 
 # 零权重仍可竞争主骨字段的类别：只收四肢长骨段。这类骨的蒙皮权重常被
 # 挂到同段的 twist / 形变子骨上（UE、王者荣耀系），主骨自身权重为 0。
+# 手指**不在此列**：手指骨本身就是形变骨，没有权重说明这一节真的不驱动
+# 网格（实测 PMX 骨架左小指四节全为 0，右手有 334 个顶点）。这类骨保持
+# 留空由用户手填，不放行——否则会把不形变的骨填进手指字段，看起来填满
+# 了却是废的。
 _WEIGHTLESS_EXEMPT_CATEGORIES = ("upper_arm", "lower_arm", "thigh", "calf")
 
 
@@ -774,7 +778,12 @@ def score_candidate(field, feature, features, ctx):
         spine_chain = ctx.get("spine_chain")
         if (spine_chain and ctx.get("spine_chain_trusted", True)
                 and feature.name not in spine_chain):
-            return None
+            # 下半身在 MMD 里与上半身是**兄弟**（都挂在腰下），不在
+            # 「自下而上」的脊柱链上。只认链内骨会把下半身整列误杀
+            # （实测 PMX 骨架 lower_body 空），故它的父级在链上即可。
+            if not (field == "lower_body_bone"
+                    and feature.parent in spine_chain):
+                return None
         span = ctx.get("span") or 0.0
         axis = ctx.get("midline")
         if span > 0 and axis is not None:

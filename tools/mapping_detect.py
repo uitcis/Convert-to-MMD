@@ -1546,6 +1546,11 @@ FINGER_LEN_RATIO = 0.060     # 单节指骨长度 / 身高 的上限
 
 THUMB_ANGLE_DEG = 25.0       # 拇指与四指平均方向的最小夹角
 
+# 阈值边上那类手势（手掌张开、拇指夹角偏小）的补判门槛：候选拇指的
+# 偏离角至少要这么多，且要达到次高偏离链的这么多倍，才算判得出。
+THUMB_FALLBACK_DEG = 15.0
+THUMB_FALLBACK_RATIO = 1.25
+
 FINGER_PARALLEL_DEG = 40.0   # 判定「彼此平行」的夹角容差
 
 
@@ -1557,6 +1562,59 @@ FINGER_PARALLEL_DEG = 40.0   # 判定「彼此平行」的夹角容差
 FINGER_ORDER = ("index", "middle", "ring", "pinky")
 
 MMD_FINGER_COUNT = len(FINGER_ORDER) + 1   # 含拇指，共 5 类
+
+
+def _chain_from_root(features, root_name, max_len):
+    """从指定骨出发向下取一条细长链（含根骨本身），遇分叉或超长即止。"""
+    root = features.get(root_name)
+    if root is None:
+        return None
+    chain = [root_name]
+    node = root
+    for _ in range(32):
+        children = [c for c in node.children
+                    if c in features and features[c].length <= max_len]
+        if len(children) != 1:      # 末端或分叉：到此为止
+            break
+        node = features[children[0]]
+        chain.append(children[0])
+    return chain if len(chain) >= FINGER_CHAIN_MIN else None
+
+
+def _borrow_thumb_chain(features, palm, max_len, chains):
+    """掌骨下只收到四指时，向上一级（腕）借拇指链。
+
+    MMD/PMX 的标准结构里 親指０ 挂在 手首（腕）下、与 手先（掌）平级，
+    掌骨子树永远只收得到另外四指。缺了拇指，「偏离主方向最大者即拇指」
+    只能在四指里硬挑——手指微张时最外侧的小指偏离最大，于是小指被当成
+    拇指，其余四指整体错位（实测 右親指０ 被 右小指０ 顶掉）。
+
+    只借一根，且要求它和已有指链长度可比，避免把挂点、辅助骨当拇指。
+    """
+    parent_name = getattr(palm, "parent", None)
+    parent = features.get(parent_name) if parent_name else None
+    if parent is None or not chains:
+        return None
+    longest = max((features[c[0]].length for c in chains if c[0] in features),
+                  default=0.0)
+    if longest <= 1e-9:
+        return None
+    best = None
+    for child_name in parent.children:
+        if child_name == palm.name or child_name not in features:
+            continue
+        child = features[child_name]
+        if child.length > max_len:
+            continue
+        # 与同手掌最长指链的根骨长度可比（拇指天然偏短，阈值同 _collect）
+        if child.length < longest * 0.35:
+            continue
+        chain = _chain_from_root(features, child_name, max_len)
+        if chain is None:
+            continue
+        if best is None or len(chain) > len(best):
+            best = chain
+    return best
 
 
 def _collect_finger_chains(features, palm, max_len):
@@ -1736,9 +1794,6 @@ def infer_finger_roles(features, span, side_axis=None, up_axis=2):
 
     if side_axis is None:
         side_axis = 0
-    # 前方轴：除高度轴与左右轴之外的第三个轴
-    front_axis = next((i for i in range(3)
-                       if i not in (up_axis, side_axis)), None)
 
     # 按手掌骨分组收集手指链
     palms = _find_palm_bones(features, span, side_axis)
@@ -1751,23 +1806,32 @@ def infer_finger_roles(features, span, side_axis=None, up_axis=2):
         if palm is None:
             continue
         chains = _collect_finger_chains(features, palm, max_len)
-        if chains:
-            by_palm[palm_name] = chains
+        if not chains:
+            continue
+        # 拇指常常不挂在掌骨下（MMD 标准里挂腕骨），此时掌骨只收得到四指。
+        # 只在「正好差一根」时向上一级借拇指：补齐后「偏离主方向最大者
+        # 即拇指」才判得准，否则最外侧的小指会被误判成拇指。
+        # 三指这类本就少于五指的骨架保持原行为，不被这条门槛挡掉。
+        if len(chains) == MMD_FINGER_COUNT - 1:
+            thumb = _borrow_thumb_chain(features, palm, max_len, chains)
+            if thumb is not None:
+                chains = chains + [thumb]
+        by_palm[palm_name] = chains
 
     result = {}
     sides = {}
     domains = {}
+    # 同一根骨可能被多次判定（手掌骨之外，肘这类"挂着多条细链"的骨也会
+    # 被当成手掌跑一遍）。保留覆盖更完整的那一遍：链多、骨多者优先，
+    # 否则「拇指是谁」这种冲突就看字典顺序，左手对、右手错。
+    ranked = {}
     # 按键名排序遍历：_find_palm_bones 返回的是 set，而 Blender 内嵌
     # Python 的字符串哈希每进程随机（PYTHONHASHSEED 不生效），直接遍历
     # 会让同侧多根候选手掌骨的覆盖顺序随机，进而使结果不可复现
     # （实测 DNF 同一模型在不同进程给出 54/58 两种解）。
     for palm_name in sorted(by_palm):
         chains = by_palm[palm_name]
-        # 不限指头数量：由 _infer_one_hand 按几何自动判定能填几根，
-        # 这里只挡掉明显过少（连三根都不到，不可能是手）。
-        if len(chains) < 3:
-            continue
-        assigned = _infer_one_hand(features, chains, side_axis, front_axis)
+        assigned = _infer_one_hand(features, chains, side_axis)
         if not assigned:
             continue
         # 左右侧别由手掌骨的位置决定（side_axis 正坐标为左，与字段约定
@@ -1778,8 +1842,16 @@ def infer_finger_roles(features, span, side_axis=None, up_axis=2):
         side = None
         if palm is not None:
             side = "left" if palm.head[side_axis] >= 0 else "right"
-        for bone_name in assigned:
-            result[bone_name] = assigned[bone_name]
+        # 排序优先级：链数正好五指的优先。多出来的那一条往往是腕部/前臂
+        # 辅助骨被当成手指收进来的（从更上一级的骨起算时就会多收一节），
+        # 链数变六会让「正中」偏一位、整手错位；正好五指的那遍才可信。
+        # 同链数时仍按骨数取覆盖更全的一遍。
+        rank = (len(chains) == MMD_FINGER_COUNT, len(chains), len(assigned))
+        for bone_name, role in assigned.items():
+            current = ranked.get(bone_name)
+            if current is None or rank > current[0]:
+                ranked[bone_name] = (rank, role)
+                result[bone_name] = role
             if side:
                 sides[bone_name] = side
         if side:
@@ -1914,8 +1986,99 @@ def _subtree_bones(features, root_name):
     return result
 
 
-def _infer_one_hand(features, chains, side_axis, front_axis=None):
-    """对单只手的 5 根手指链做身份推断。"""
+def _infer_hand_by_steps(features, infos):
+    """五指齐全时按三步定身份：①中指 ②拇指 ③其余。
+
+    ① 中指 = 沿手掌横向排开后的正中一条，不加任何附加条件。
+    ② 拇指 = 两端里与中指夹角更大的那一头，且要拉开差距：
+       角度 ≥ THUMB_FALLBACK_DEG、且 ≥ 另一端的 THUMB_FALLBACK_RATIO 倍。
+       小指也在平面内侧偏，但它偏得比拇指小得多，相对比较比固定阈值稳。
+    ③ 其余：从拇指那一端沿横向依次为 食指 → 中指 → 无名指 → 小指。
+    """
+    heads = [info["head"] for info in infos]
+    axis = _principal_axis(heads)          # 只用位置，不涉及任何夹角
+    if axis is None:
+        return {}
+    center = [sum(head[i] for head in heads) / len(heads) for i in range(3)]
+    for info in infos:
+        info["lateral"] = _vdot(_vsub(info["head"], center), axis)
+    ordered = sorted(infos, key=lambda info: info["lateral"])
+
+    # ① 中指：横向排开后正中那一条，不加任何附加条件
+    middle = ordered[len(ordered) // 2]
+
+    # ② 拇指：两端相对中指比夹角
+    def angle_to_info(info, reference):
+        cosine = max(-1.0, min(1.0, _vdot(info["dir"], reference["dir"])))
+        return math.degrees(math.acos(cosine))
+
+    low, high = ordered[0], ordered[-1]
+    low_angle = angle_to_info(low, middle)
+    high_angle = angle_to_info(high, middle)
+    if low_angle >= high_angle:
+        thumb, rival, thumb_angle, rival_angle = low, high, low_angle, high_angle
+    else:
+        thumb, rival, thumb_angle, rival_angle = high, low, high_angle, low_angle
+    if (thumb is middle
+            or thumb_angle < THUMB_FALLBACK_DEG
+            or thumb_angle < THUMB_FALLBACK_RATIO * rival_angle):
+        return {}
+
+    # ③ 其余：从拇指端依次排
+    seq = list(ordered) if thumb is ordered[0] else list(reversed(ordered))
+    seq = [info for info in seq if info is not thumb][:len(FINGER_ORDER)]
+    return _roles_from_sequence(thumb, seq)
+
+
+def _chain_seg_weights(features, chain):
+    """链上每节的蒙皮权重，供「从末端有权重的一节往回推」定位节号。"""
+    return [features[bone].weight_sum if bone in features else 0.0
+            for bone in chain]
+
+
+def _weighted_tail_span(info, count):
+    """从链末端往前推，取字段占用的 count 节，返回链索引区间。
+
+    末端若没有权重（末节常常只是止点、没有顶点绑定），先向内退到第一个
+    有权重的节为止；整条链都没权重时不另开分支，仍以链末节为末端。这样
+    掌骨那一节不会占字段，且所有骨架走同一段代码。
+    """
+    weights = info.get("seg_weights") or []
+    weighted = [index for index, weight in enumerate(weights) if weight > 0.0]
+    last = weighted[-1] if weighted else len(weights) - 1
+    return max(0, last - count + 1), last
+
+
+def _roles_from_sequence(thumb, others):
+    """把「拇指 + 从拇指侧排起的其余指链」翻译成 {骨名: (类型, 节号)}。
+
+    节号一律从末端推：链末节（或末端最后一个有权重的节）是最后一节，
+    向前数到字段占用的节数。掌骨那节自然被排除在字段之外。
+    """
+    roles = {}
+    for index, info in enumerate(others):
+        finger = FINGER_ORDER[index]
+        start, end = _weighted_tail_span(info, 3)
+        for chain_index in range(start, end + 1):
+            roles[info["chain"][chain_index]] = (finger,
+                                                 chain_index - start + 1)
+    # 拇指同样从末端往前取 3 节，字段号 0/1/2
+    start, end = _weighted_tail_span(thumb, 3)
+    for chain_index in range(start, end + 1):
+        roles[thumb["chain"][chain_index]] = ("thumb", chain_index - start)
+    return roles
+
+
+def _infer_one_hand(features, chains, side_axis):
+    """对单只手的若干手指链做身份推断。
+
+    五指齐全时走三步法（见 _infer_hand_by_steps）：先定中指，再比两端
+    定拇指，其余按横向顺序排。
+
+    不足五指时（三指、四指这类骨架，或掌下已经含拇指但没凑满五条）
+    没有「正中」可言，退回按主方向判：偏离四指平均方向 > THUMB_ANGLE_DEG
+    的那条是拇指；判不出就整只手放弃，留空交给用户手填。
+    """
     # 1) 计算每根链的方向
     infos = []
     for chain in chains:
@@ -1923,9 +2086,13 @@ def _infer_one_hand(features, chains, side_axis, front_axis=None):
         root = features.get(chain[0])
         if direction is None or root is None:
             continue
-        infos.append({"chain": chain, "dir": direction, "head": root.head})
+        infos.append({"chain": chain, "dir": direction, "head": root.head,
+                      "seg_weights": _chain_seg_weights(features, chain)})
     if len(infos) < 3:
         return {}
+
+    if len(infos) >= MMD_FINGER_COUNT:
+        return _infer_hand_by_steps(features, infos)
 
     # 2) 找其余手指的主方向：取「最大平行子集」的方向。
     #    做法：逐条链尝试当参考，收集与它近乎平行的链，取这批链方向的
@@ -1950,11 +2117,10 @@ def _infer_one_hand(features, chains, side_axis, front_axis=None):
     if best_dir is None or best_parallel < 2:
         return {}
 
-    # 3) 拇指 = 唯一偏离主方向的链。
-    #    偏离者可能不止一根（如握拳时多指内收），此时取偏离程度最大者；
-    #    若一根都不偏离（手指完全并拢），退用「偏离前方轴最大」来定——
-    #    其余手指沿掌心法线伸展，拇指则明显偏向侧方
-    #    （用户观察：-Y 方向的那根是大拇指）。
+    # 3) 不足五指：此后没有「正中」可言，按主方向判拇指——
+    #    偏离主方向 > THUMB_ANGLE_DEG 的那条是拇指，偏离者多于一根时
+    #    取偏离最大的。一条都不偏离就整手放弃：几根平行链硬猜会把
+    #    整手排错（把小指当拇指，整手镜像），宁可留空交给手填。
     def deviation(info):
         """与主方向的夹角（度）。"""
         cosine = max(-1.0, min(1.0, _vdot(info["dir"], best_dir)))
@@ -1963,15 +2129,7 @@ def _infer_one_hand(features, chains, side_axis, front_axis=None):
     thumbs = [info for info in infos
               if deviation(info) > THUMB_ANGLE_DEG]
     if not thumbs:
-        if front_axis is None:
-            return {}
-        def front_offset(info):
-            return abs(info["dir"][front_axis])
-        ranked = sorted(infos, key=front_offset, reverse=True)
-        if front_offset(ranked[0]) - front_offset(ranked[-1]) < 0.15:
-            return {}   # 各指偏离程度接近，无法判定
-        thumbs = [ranked[0]]
-    # 偏离者多于一根时取偏离最大的（最可能是拇指）
+        return {}
     thumb = max(thumbs, key=deviation)
     others = [info for info in infos if info is not thumb]
     if not others:
@@ -2005,17 +2163,7 @@ def _infer_one_hand(features, chains, side_axis, front_axis=None):
     # 骨架指头数可能多于 MMD 的四指类（异常骨架），只取离拇指最近的
     # 前 len(FINGER_ORDER) 根，多余的舍去——MMD 本身也只有这四类。
     ordered = ordered[:len(FINGER_ORDER)]
-
-    roles = {}
-    for index, info in enumerate(ordered):
-        finger = FINGER_ORDER[index]
-        # 四指字段从 1 起编号（index_1 是掌骨节），故链条索引 0 → 节号 1
-        for chain_index, bone_name in enumerate(info["chain"]):
-            roles[bone_name] = (finger, chain_index + 1)
-    # 拇指字段从 0 起编号（thumb_0 是掌骨节），链条索引 0 → 节号 0
-    for chain_index, bone_name in enumerate(thumb["chain"]):
-        roles[bone_name] = ("thumb", chain_index)
-    return roles
+    return _roles_from_sequence(thumb, ordered)
 
 
 def _principal_axis(points):
