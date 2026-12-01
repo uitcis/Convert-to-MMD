@@ -29,164 +29,60 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
             name for name in scene.auto_map_low_conf_fields.split(",") if name
         )
 
-        # 添加带有标签、prop_search用于骨骼和填充按钮的行的函数
-        def add_bone_row_with_button(layout, label_text, prop_name):
+        # 骨字段行统一渲染：名称列固定 10%，右侧按 N 列均分，列间以 "|"
+        # 分隔；每列内部再按 10% 切出「取骨」按钮，其余留给骨骼搜索框。
+        # 单骨 / 左右成对 / 手指三节共用这一套比例计算——此前三处各写一遍
+        # 嵌套 split，比例各改各的，名称列宽度反复不一致。
+        def _field_cells(container, count, divider_ratio=0.02,
+                         divider_text="|"):
+            """把容器切成 count 列，列间插入分隔符，逐列产出子容器。"""
+            remaining = 1.0
+            width = (1 - (count - 1) * divider_ratio) / count
+            for index in range(count):
+                if index:
+                    container = container.split(
+                        factor=divider_ratio / remaining, align=True)
+                    container.label(text=divider_text)
+                    remaining -= divider_ratio
+                cell = container.split(
+                    factor=(1 if index == count - 1 else width / remaining),
+                    align=True)
+                if index < count - 1:
+                    remaining -= width
+                yield cell
+                container = cell
+
+        def _bone_field(layout, label_text, props):
+            """一行骨字段：名称标签 + N 组（取骨按钮 + 骨骼搜索框）。"""
             row = layout.row(align=True)
-            if prop_name in low_conf_fields:
+            if any(prop in low_conf_fields for prop in props):
                 row.alert = True
             split_name = row.split(factor=0.1, align=True)
-            # 左侧部分：骨骼名称
             split_name.label(text=label_text)
-            # action部分占用剩余的0.8
-            split_action = split_name.split(factor=1)
-            sub_split = split_action.split(factor=(0.49*0.1), align=True)
-            # 按钮部分
-            sub_split.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = prop_name
-            # 选择框部分
-            sub_split.prop_search(
-                scene,
-                prop_name,
-                obj.data,
-                "bones",
-                text=""
-            )
-        def add_symmetric_bones_with_buttons(layout, label_text, left_prop, right_prop):
-            # 第一层划分：将行分为 0.2 和 0.8 两部分
-            row = layout.row(align=True)
-            if left_prop in low_conf_fields or right_prop in low_conf_fields:
-                row.alert = True
-            # 骨骼名字（Name）使用0.2
-            split_name = row.split(factor=0.1, align=True)
-            split_name.label(text=label_text)  # 显示骨骼名字
-            # split() 的比例是基于当前容器的剩余空间
-            # action部分使用name剩下的0.8
             split_action = split_name.split(factor=1, align=True)
+            for cell, prop_name in zip(_field_cells(split_action, len(props)),
+                                       props):
+                sub = cell.column(align=True).row(align=True).split(
+                    factor=0.1, align=True)
+                sub.operator(
+                    "object.fill_from_selection_specific",
+                    text="",
+                    icon='ZOOM_SELECTED'
+                ).bone_property = prop_name
+                sub.prop_search(scene, prop_name, obj.data, "bones", text="")
 
-            # 左侧操作部分 使用action的0.49
-            split_left_action = split_action.split(factor=0.49, align=True)  # 使用相对比例
-            col_left_action = split_left_action.column(align=True)
-            row_left_action = col_left_action.row(align=True)
+        def add_bone_row_with_button(layout, label_text, prop_name):
+            _bone_field(layout, label_text, (prop_name,))
 
-            # 在左侧操作部分进一步划分为 Button 和 Search Box
-            sub_split_left_button = row_left_action.split(factor=0.1, align=True)
-            sub_split_left_button.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = left_prop  # 左侧按钮（Button）
-            sub_split_left_button.prop_search(
-                scene,
-                left_prop,
-                obj.data,
-                "bones",
-                text=""  # 左侧选择框（Search Box）
-            )
+        def add_symmetric_bones_with_buttons(layout, label_text, left_prop,
+                                             right_prop):
+            _bone_field(layout, label_text, (left_prop, right_prop))
 
-            # 中间部分使用left_action剩下的0.51划分0.02/(0.02+0.49)给中间分割符
-            split_divider = split_left_action.split(factor=(0.02/(0.02+0.49)), align=True)  # 动态计算剩余比例
-            split_divider.label(text="|")  # 使用 "|" 模拟分割线
+        def add_finger_bones_with_buttons(layout, label_text, first_prop,
+                                          second_prop, third_prop):
+            _bone_field(layout, label_text, (first_prop, second_prop,
+                                             third_prop))
 
-            # 右侧操作部分使用剩下的0.49
-            split_right_action = split_divider.split(factor=1,align=True)
-            col_right_action = split_right_action.column(align=True)
-            row_right_action = col_right_action.row(align=True)
-
-            # 在右侧操作部分进一步划分为 Button 和 Search Box
-            sub_split_right_button = row_right_action.split(factor=0.1, align=True)
-            sub_split_right_button.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = right_prop  # 右侧按钮（Button）
-            sub_split_right_button.prop_search(
-                scene,
-                right_prop,
-                obj.data,
-                "bones",
-                text=""  # 右侧选择框（Search Box）
-            )
-        def add_finger_bones_with_buttons(layout, label_text, first_prop, second_prop, third_prop):
-            
-            divider_ratio = 0.02
-            split_ratio = (1-2*divider_ratio)/3
-            # 第一层划分：将行分为 0.2 和 0.8 两部分
-            row = layout.row(align=True)
-            if (first_prop in low_conf_fields or second_prop in low_conf_fields
-                    or third_prop in low_conf_fields):
-                row.alert = True
-            # 骨骼名字（Name）使用0.2
-            split_name = row.split(factor=0.1, align=True)
-            split_name.label(text=label_text)  # 显示骨骼名字
-            # split() 的比例是基于当前容器的剩余空间
-            # action部分使用name剩下的0.8
-            split_action = split_name.split(factor=1, align=True)
-
-            # 右侧操作区域划分为三列：split_ratio divider_ratio split_ratio divider_ratio split_ratio
-            # 第一个操作区域（0.32）
-            split_first_action = split_action.split(factor=split_ratio, align=True)
-            col_first_action = split_first_action.column(align=True)
-            row_first_action = col_first_action.row(align=True)
-            # 在右侧操作部分进一步划分为 Button 和 Search Box
-            sub_split_first_button = row_first_action.split(factor=0.1, align=True)
-            sub_split_first_button.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = first_prop  # 右側按钮（Button）
-            sub_split_first_button.prop_search(
-                scene,
-                first_prop,
-                obj.data,
-                "bones",
-                text=""  # 右側选择框（Search Box）
-            )
-            # 中间分割线（{divider_ratio}）
-            split_divider1 = split_first_action.split(factor=divider_ratio/(1-split_ratio), align=True)
-            split_divider1.label(text="|")  # 分割线
-            # 第二个操作区域（0.32）
-            split_second_bone = split_divider1.split(factor=split_ratio/(1-split_ratio-divider_ratio), align=True)
-            col_second_bone = split_second_bone.column(align=True)
-            row_second_bone = col_second_bone.row(align=True)
-            # 在右侧操作部分进一步划分为 Button 和 Search Box
-            sub_split_second_button = row_second_bone.split(factor=0.1, align=True)
-            sub_split_second_button.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = second_prop  # 右側按钮（Button）
-            sub_split_second_button.prop_search(
-                scene,
-                second_prop,
-                obj.data,
-                "bones",
-                text=""  # 右側选择框（Search Box）
-            )
-            # 中间分割线（{divider_ratio}）
-            split_divider2 = split_second_bone.split(factor=divider_ratio/(1-split_ratio*2-divider_ratio), align=True)
-            split_divider2.label(text="|")
-            
-            # 第三个操作区
-            split_third_bone = split_divider2.split(factor=1, align=True)
-            col_third_bone = split_third_bone.column(align=True)
-            row_third_bone = col_third_bone.row(align=True)
-            # 在右侧操作部分进一步划分为 Button 和 Search Box
-            sub_split_third_button = row_third_bone.split(factor=0.1, align=True)
-            sub_split_third_button.operator(
-                "object.fill_from_selection_specific",
-                text="",
-                icon='ZOOM_SELECTED'
-            ).bone_property = third_prop  # 右側按钮（Button）
-            sub_split_third_button.prop_search(
-                scene,
-                third_prop,
-                obj.data,
-                "bones",
-                text=""  # 右側选择框（Search Box）
-            )
         # 添加选项卡按钮 - 移动到条件判断外部，使其始终可见
         row = layout.row()
         row.prop(scene, "my_enum", expand=True)
@@ -258,21 +154,18 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
             # 上半身部分
             upper_body_box = main_col.box()
             col = upper_body_box.column()
-            # 左右指示行
+            # 左右指示行：与下方成对行共用同一套列宽（名称列 + 两列）
             header_row = col.row(align=True)
             header_split = header_row.split(factor=0.1, align=True)
             header_split.label(text="")
             header_action = header_split.split(factor=1, align=True)
-            header_left = header_action.split(factor=0.49, align=True)
-            left_sub = header_left.split(factor=0.1, align=True)
-            left_sub.label(text="")
-            left_sub.label(text="左侧")
-            header_divider = header_left.split(factor=(0.02/(0.02+0.49)), align=True)
-            header_divider.label(text="")
-            header_right = header_divider.split(factor=1, align=True)
-            right_sub = header_right.split(factor=0.1, align=True)
-            right_sub.label(text="")
-            right_sub.label(text="右侧")
+            for cell, text in zip(_field_cells(header_action, 2,
+                                               divider_text=""),
+                                  ("左侧", "右侧")):
+                sub = cell.split(factor=0.1, align=True)
+                sub.label(text="")
+                sub.label(text=text)
+
             # 上半身2~5由系统根据上半身和首骨骼自动检测
             add_symmetric_bones_with_buttons(col, "目", "left_eye_bone", "right_eye_bone")
             add_symmetric_bones_with_buttons(col, "肩*", "left_shoulder_bone", "right_shoulder_bone")

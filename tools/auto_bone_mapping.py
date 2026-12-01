@@ -38,7 +38,8 @@ class BoneFeature:
 
     __slots__ = ("name", "head", "tail", "depth", "depth_pct", "children",
                  "child_count", "z_pct", "x", "length", "parent",
-                 "weight_sum", "weight_centroid", "weight_hist", "weight_far")
+                 "weight_sum", "weight_centroid", "weight_hist", "weight_far",
+                 "radius_sum", "radius_weight")
 
     def __init__(self, bone, depth, max_depth, z_min, span, up_axis):
         self.name = bone.name
@@ -59,6 +60,19 @@ class BoneFeature:
         # 权重门槛用它算加权分位数区间，避免单个离群顶点决定边界。
         self.weight_hist = [0.0] * WEIGHT_HIST_BINS
         self.weight_far = 0.0
+        # 蒙皮包络：受该骨影响的顶点到「骨段线」的平均距离（权重加权）。
+        # 这是「粗细」——人一眼分腿与发束最直接的证据，与骨名无关。
+        # 无蒙皮网格、或该骨没有任何顶点影响时保持 0，表示「未知」。
+        self.radius_sum = 0.0
+        self.radius_weight = 0.0
+
+    @property
+    def radius(self):
+        """蒙皮包络半径（骨架局部空间）；未知时返回 None。"""
+        if self.radius_weight <= 1e-9:
+            return None
+        return self.radius_sum / self.radius_weight
+
 
 
 def _bound_meshes(armature):
@@ -73,6 +87,26 @@ def _bound_meshes(armature):
         if bound:
             meshes.append(obj)
     return meshes
+
+
+def _point_segment_distance(point, head, tail, length):
+    """点到骨段 a→b 的欧氏距离；骨长为 0 时退化为到 head 的距离。
+
+    用纯浮点运算（不用 Vector 运算），因为它要对每个顶点 × 每根影响骨
+    各算一次，蒂法那类 2900 骨的骨架上有百万次调用。
+    """
+    ax, ay, az = head[0], head[1], head[2]
+    dx, dy, dz = tail[0] - ax, tail[1] - ay, tail[2] - az
+    px, py, pz = point[0] - ax, point[1] - ay, point[2] - az
+    if length <= 1e-12:
+        return (px * px + py * py + pz * pz) ** 0.5
+    t = (px * dx + py * dy + pz * dz) / (length * length)
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    ex, ey, ez = px - t * dx, py - t * dy, pz - t * dz
+    return (ex * ex + ey * ey + ez * ez) ** 0.5
 
 
 def _collect_weight_stats(armature, features, z_min, span, up_axis):
@@ -121,6 +155,55 @@ def _collect_weight_stats(armature, features, z_min, span, up_axis):
                     feature.weight_hist[bin_index] += element.weight
                 else:
                     feature.weight_far += element.weight
+
+
+def _collect_envelope(armature, features):
+    """蒙皮包络半径：受骨影响的顶点到骨段线的平均距离，按身高归一。
+
+    必须在**世界空间**里算：网格与骨架可能不同缩放（ElfGirl 骨架对象
+    0.01、网格 0.01，但骨数据与顶点数据差 100 倍），父级/修改器还带
+    parent inverse。只要两边都过各自 matrix_world，量出来的就是屏幕上
+    看到的真实粗细。
+    """
+    meshes = [obj for obj in _bound_meshes(armature) if obj.vertex_groups]
+    if not meshes:
+        return
+    world = armature.matrix_world
+    heads, tails, lens = {}, {}, {}
+    for name, feature in features.items():
+        a = world @ feature.head
+        b = world @ feature.tail
+        heads[name] = a
+        tails[name] = b
+        lens[name] = (b - a).length
+    up_values = [heads[name][2] for name in heads]
+    span = max(up_values) - min(up_values)
+    if span <= 1e-9:
+        return
+    for mesh_obj in meshes:
+        group_to_bone = {idx: group.name
+                         for idx, group in enumerate(mesh_obj.vertex_groups)
+                         if group.name in features}
+        if not group_to_bone:
+            continue
+        matrix = mesh_obj.matrix_world
+        for vertex in mesh_obj.data.vertices:
+            if not vertex.groups:
+                continue
+            # 世界坐标：一次变换供其所有影响骨复用
+            co = matrix @ vertex.co
+            for element in vertex.groups:
+                bone_name = group_to_bone.get(element.group)
+                if not bone_name or element.weight <= 1e-4:
+                    continue
+                feature = features[bone_name]
+                distance = _point_segment_distance(
+                    co, heads[bone_name], tails[bone_name], lens[bone_name])
+                feature.radius_sum += distance * element.weight
+                feature.radius_weight += element.weight
+    for feature in features.values():
+        if feature.radius_weight > 1e-9:
+            feature.radius_sum /= span
 
 
 class _HeadOnly:
@@ -325,9 +408,12 @@ def _frame_bones(armature, bones):
 def build_features(armature):
     """返回 (features, span, diagonal, z_min, up_axis)。"""
     bones = [b for b in armature.data.bones if b.name]
-    # 过滤工具生成的辅助骨
+    # 只过滤本工具明确生成的辅助骨。不能用 `\.L\.\d+$`：
+    # Blender 对重名骨会自动生成 `DEF-Forearm.L.001` 这类合法名称，
+    # 旧过滤只删左侧、不删右侧 `.R.001`，会把左臂父链截断，继而导致
+    # 手掌→前臂→上臂→肩的手臂域只剩一根末端手骨。
     bones = [b for b in bones
-             if not re.search(r"(_dummy_|_shadow_|\.L\.\d+$)", b.name)]
+             if not re.search(r"(_dummy_|_shadow_)", b.name)]
     if not bones:
         return {}, 0.0, 0.0, 0.0, 2
     frame_bones = _frame_bones(armature, bones)
@@ -360,6 +446,7 @@ def build_features(armature):
             bone, depth_map[bone.name], max_depth, z_min, span, up_axis)
 
     _collect_weight_stats(armature, features, z_min, span, up_axis)
+    _collect_envelope(armature, features)
     for feature in features.values():
         if feature.weight_centroid is not None and feature.weight_sum > 0:
             feature.weight_centroid = feature.weight_centroid / feature.weight_sum

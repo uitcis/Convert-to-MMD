@@ -41,30 +41,30 @@ def variant_pair(name_a, name_b):
     return diff
 
 
-def source_prefix(other_token):
-    """由差异词生成来源前缀：FP -> `FP_`。"""
-    cleaned = _TOKEN_SPLIT.sub("", other_token or "") or "S"
-    return f"{cleaned[:12]}_"
+def plan_bone_names(old_names, existing_names):
+    """规划次骨架骨骼的最终名称：**同名就是同一根骨，不加任何前缀**。
 
+    MMD 骨架里「Bip001-L-UpperArm」这种名字本身就是语义 id：两套骨架都有
+    它，说明它们说的是同一根上臂，并到一起即可，再加 `FP_` 前缀反而会
+    造出两根互不相干的上臂骨，让识别在两根里二选一。
 
-def plan_bone_names(old_names, existing_names, prefix):
-    """规划次骨架骨骼的最终名称，返回 旧名 -> 新名。
+    Args:
+        old_names: 次骨架的骨名列表。
+        existing_names: 主骨架（及此前已并入的次骨架）的骨名集合，会就地扩充。
 
-    不冲突的保持原名；冲突的加来源前缀，仍然冲突再追加 `.001` 序号。
-    existing_names 会按规划结果就地扩充，供后续次骨架继续判重。
+    Returns:
+        tuple[dict, set]: (旧名 -> 最终名, 并入名单)。
+            映射恒为同名；并入名单是「名字已存在、因此不再新建」的那些骨。
     """
     mapping = {}
+    merged = set()
     for name in old_names:
-        candidate = name
-        if candidate in existing_names:
-            candidate = f"{prefix}{name}"
-            counter = 1
-            while candidate in existing_names:
-                candidate = f"{prefix}{name}.{counter:03d}"
-                counter += 1
-        mapping[name] = candidate
-        existing_names.add(candidate)
-    return mapping
+        mapping[name] = name
+        if name in existing_names:
+            merged.add(name)
+        else:
+            existing_names.add(name)
+    return mapping, merged
 
 
 def has_both_sides(names):

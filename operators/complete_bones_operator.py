@@ -372,7 +372,8 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
         old_backup_name = f"{obj.name}_backup"
         if old_backup_name in bpy.data.objects:
             try:
-                bpy.data.objects.remove(bpy.data.objects[old_backup_name], do_unlink=True)
+                bone_utils.safe_remove_object(
+                    bpy.data.objects[old_backup_name], context)
             except Exception as e:
                 print(f"[重建标准骨骼] 删除旧备份失败: {e}")
         backup_obj.name = f"{obj.name}_backup"

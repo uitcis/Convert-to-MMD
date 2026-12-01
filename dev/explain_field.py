@@ -25,6 +25,7 @@ sys.modules["convert_to_mmd"] = _pkg
 _spec.loader.exec_module(_pkg)
 
 from convert_to_mmd.tools import mapping_core as core  # noqa: E402
+from convert_to_mmd.tools import mapping_solve  # noqa: E402
 from convert_to_mmd.tools.auto_bone_mapping import (  # noqa: E402
     build_features, detect_side_axis)
 
@@ -78,12 +79,13 @@ def _patched(field, feature, features_, ctx):
     return result
 
 
-core.score_candidate = _patched
+# score_candidate 的调用方在 mapping_solve 模块，补丁要打到使用方
+mapping_solve.score_candidate = _patched
 stats = core.load_preset_stats()
 filled, low_conf, result = core.solve(
     core.FIELD_ORDER, features, span, diagonal, z_min, up_axis, side_axis,
     stats=stats)
-core.score_candidate = _orig_score
+mapping_solve.score_candidate = _orig_score
 
 print(f"EXPLAIN_STAT filled={result['filled']} solid={result['solid']} "
       f"broken_overall={result['low_conf']}")

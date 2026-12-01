@@ -336,18 +336,20 @@ class ConstraintTests(unittest.TestCase):
         }
         features = {"X": make_feature("X")}
         ctx = make_ctx()
+        # field_bonus 实际居住在 mapping_solve 模块，补丁要打到使用方
+        import mapping_solve as solve_mod
         # 用真实优先级函数替换内部奖励做对照：先验证无奖励时高分者胜
-        original = core.field_bonus
+        original = solve_mod.field_bonus
         try:
-            core.field_bonus = lambda f: 0.0
+            solve_mod.field_bonus = lambda f: 0.0
             plain, _ = core._solve_backtrack(candidates, ["A", "B"], features, ctx)
             self.assertEqual(plain["B"]["bone"], "X")
             # 让 A 高优先级、B 低优先级，验证 A 胜出
-            core.field_bonus = lambda f: 0.15 if f == "A" else 0.0
+            solve_mod.field_bonus = lambda f: 0.15 if f == "A" else 0.0
             weighted, _ = core._solve_backtrack(candidates, ["A", "B"], features, ctx)
             self.assertEqual(weighted["A"]["bone"], "X")
         finally:
-            core.field_bonus = original
+            solve_mod.field_bonus = original
 
     def test_mirror_rejects_same_side_pair(self):
         ctx = make_ctx(side_axis=0)

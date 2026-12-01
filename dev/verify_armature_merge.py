@@ -83,12 +83,10 @@ load_addon()
 
 from convert_to_mmd.tools import armature_merge  # noqa: E402
 from convert_to_mmd.tools import auto_bone_mapping as abm  # noqa: E402
-from convert_to_mmd.tools.merge_plan import (  # noqa: E402
-    plan_bone_names, source_prefix, variant_pair,
-)
+from convert_to_mmd.tools.merge_plan import plan_bone_names  # noqa: E402
 
-# ---- 合成用例：重名骨改名 + 顶点组同步改名（真实模型里两套骨架不同名，
-#      这条路径只有合成数据能覆盖）
+# ---- 合成用例：两套同名骨架（只差 FP/TP 一个词），同名骨应原地并成一根，
+#      既不加前缀也不重复新建
 SYNTHETIC_SPECS = [
     ("Root", (0.0, 0.0, 0.0), (0.0, 0.0, 0.1), None),
     ("Pelvis", (0.0, 0.0, 1.0), (0.0, 0.0, 1.1), "Root"),
@@ -146,26 +144,26 @@ def run_synthetic():
     pre_bones = {arm.name: len(arm.data.bones)
                  for arm in bpy.data.objects if arm.type == "ARMATURE"}
     report = armature_merge.merge_for_mapping(bpy.data.objects["Hero_FP"])
+    merged_count = sum(item["count"] for item in report["merged_duplicates"])
     log(f"MERGE_REPORT main={report['main']} total_bones={report['total_bones']} "
-        f"renamed={len(report['renamed'])} anchor={report['anchor']}")
-    renamed = {item["from"]: item["to"] for item in report["renamed"]}
+        f"merged={merged_count} anchor={report['anchor']}")
     check("SYNTH_MAIN 主骨架", report["main"] == "Hero_TP", report["main"])
-    check("SYNTH_RENAME 重名骨全部加前缀",
-          len(renamed) == len(SYNTHETIC_SPECS)
-          and all(new.startswith("FP_") for new in renamed.values()),
-          f"{len(renamed)}/{len(SYNTHETIC_SPECS)}")
+    check("SYNTH_MERGE 同名骨全部原地合并",
+          merged_count == len(SYNTHETIC_SPECS),
+          f"{merged_count}/{len(SYNTHETIC_SPECS)}")
+    check("SYNTH_NO_NEW 没有重复新建骨", report["added_bones"] == 0,
+          f"新增 {report['added_bones']}")
     check("SYNTH_NODUP 无重名残留", not report["duplicate_names"],
           str(report["duplicate_names"]))
-    check("SYNTH_TOTAL 总骨数",
+    check("SYNTH_TOTAL 总骨数不变",
           report["total_bones"] == sum(pre_bones.values()),
           f"{report['total_bones']}/{sum(pre_bones.values())}")
     check("SYNTH_WORLD 世界位置误差",
           report["head_error"] < 1e-6 and report["tail_error"] < 1e-6,
           f"{report['head_error']:.2e}/{report['tail_error']:.2e}")
-    check("SYNTH_VGROUP 顶点组同步改名",
-          fp_mesh.vertex_groups.get("FP_Head") is not None
-          and fp_mesh.vertex_groups.get("FP_L_UpperArm") is not None
-          and fp_mesh.vertex_groups.get("Head") is None,
+    check("SYNTH_VGROUP 顶点组沿用同名、不改名",
+          all(fp_mesh.vertex_groups.get(name) is not None
+              for name in ("Head", "L_UpperArm")),
           str([group.name for group in fp_mesh.vertex_groups]))
     check("SYNTH_BINDING 网格绑到主骨架",
           report["mesh_binding_ok"] and fp_mesh.parent.name == "Hero_TP",
@@ -205,30 +203,38 @@ groups = armature_merge.find_character_groups()
 log(f"MERGE_GROUPS {len(groups)} "
     + " | ".join("+".join(arm.name for arm in group) for group in groups))
 
-# 预期重命名与世界位置（独立于合并函数重算一遍）
+# 预期新建/并入骨数与世界位置（独立于合并函数重算一遍）
 expected = {}
 expected_main_name = None
 expected_main_span = None
-for group in groups:
-    main = armature_merge._pick_main(group)
+expected_added = 0
+expected_merged = 0
+merged_group = groups[0] if groups else []
+if merged_group:
+    main = armature_merge._pick_main(merged_group)
     expected_main_name = main.name
     expected_main_span = abm.build_features(main)[1]
     existing = {bone.name for bone in main.data.bones}
-    for other in group:
+    for bone in main.data.bones:
+        expected[bone.name] = (main.matrix_world @ bone.head_local,
+                               main.matrix_world @ bone.tail_local, main.name)
+    for other in merged_group:
         if other == main:
             continue
-        pair = variant_pair(main.name, other.name)
-        prefix = source_prefix(pair[2]) if pair else "S_"
-        mapping = plan_bone_names([b.name for b in other.data.bones],
-                                  existing, prefix)
+        mapping, merged = plan_bone_names([b.name for b in other.data.bones],
+                                          existing)
+        expected_merged += len(merged)
         for bone in other.data.bones:
+            if bone.name in merged:
+                continue  # 同名骨并进主骨架，位置以主骨架为准
             expected[mapping[bone.name]] = (
                 other.matrix_world @ bone.head_local,
                 other.matrix_world @ bone.tail_local,
                 other.name,
             )
-        log(f"MERGE_PLAN {other.name} -> {main.name} 预置前缀 {prefix} "
-            f"{len(other.data.bones)} 骨")
+        expected_added += len(other.data.bones) - len(merged)
+        log(f"MERGE_PLAN {other.name} -> {main.name} 同名并入 {len(merged)} 骨，"
+            f"新建 {len(other.data.bones) - len(merged)} 骨")
 
 if groups:
     report = armature_merge.merge_for_mapping(groups[0][0])
@@ -261,23 +267,27 @@ else:
         log(f"MERGE_MESH {item['name']} mod={item['armature_modifiers']} "
             f"vg_renamed={item['vertex_groups_renamed']} "
             f"parent_ok={item['parent_ok']} modifier_ok={item['modifier_ok']}")
-    if report["renamed"]:
-        for item in report["renamed"][:20]:
-            log(f"MERGE_RENAME {item['armature']}: {item['from']} -> {item['to']}")
+    if report["merged_duplicates"]:
+        for item in report["merged_duplicates"][:20]:
+            log(f"MERGE_DUP {item['armature']}: {item['count']} 根同名骨并入")
     for warning in report["warnings"][:10]:
         log(f"MERGE_WARN {warning}")
 
-    expected_total = sum(len(info["bones"]) for info in pre.values())
+    main_bones = len(pre[armature.name]["bones"])
     check("MERGE_MAIN 主骨架选择",
           armature.name == expected_main_name,
           f"{armature.name}")
-    check("MERGE_TOTAL 总骨数 = 各骨架之和",
-          report["total_bones"] == expected_total
-          and len(armature.data.bones) == expected_total,
-          f"{report['total_bones']} / 期望 {expected_total}")
-    check("MERGE_ADDED 次骨架骨骼全部并入",
-          report["added_bones"] == expected_total - len(pre[armature.name]["bones"]),
-          f"新增 {report['added_bones']}")
+    check("MERGE_TOTAL 总骨数 = 主骨架 + 新建",
+          report["total_bones"] == main_bones + expected_added
+          and len(armature.data.bones) == main_bones + expected_added,
+          f"{report['total_bones']} / 期望 {main_bones + expected_added}")
+    check("MERGE_ADDED 次骨架骨骼按同名规则并入",
+          report["added_bones"] == expected_added,
+          f"新增 {report['added_bones']} / 期望 {expected_added}")
+    merged_report = sum(item["count"] for item in report["merged_duplicates"])
+    check("MERGE_MERGED 同名骨并入数一致",
+          merged_report == expected_merged,
+          f"{merged_report} / 期望 {expected_merged}")
     check("MERGE_WORLD 骨骼世界位置误差 < 0.1mm",
           report["head_error"] < 1e-4 and report["tail_error"] < 1e-4,
           f"头 {report['head_error']:.8f} m，尾 {report['tail_error']:.8f} m")

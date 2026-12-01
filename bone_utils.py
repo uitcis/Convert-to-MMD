@@ -1,6 +1,54 @@
 from mathutils import Matrix, Vector
 import bpy
 
+def _tag_ui_redraw(context):
+    """请求界面重绘，让 Outliner 丢弃刚被删除的数据块条目。"""
+    screen = getattr(context, "screen", None)
+    for area in getattr(screen, "areas", []) or []:
+        try:
+            area.tag_redraw()
+        except (RuntimeError, ReferenceError):
+            pass
+
+
+def safe_remove_object(obj, context=None):
+    """删除对象，但先把它的活动/选中身份摘干净。
+
+    直接 bpy.data.objects.remove() 时，若对象仍是被选中的活动对象，
+    Outliner（尤其切到 Data Blocks 视图后）会继续缓存这个已释放的 ID，
+    下一帧绘制限制按钮（outliner_draw_restrictbuts）读到悬空指针会崩溃。
+    所以先取消选中、清掉 active、从集合摘除，再删对象并请求重绘。
+
+    Returns:
+        bool: 是否确实删除了对象
+    """
+    if obj is None:
+        return False
+    context = context or bpy.context
+
+    try:
+        obj.select_set(False)
+    except (RuntimeError, ReferenceError):
+        pass
+
+    view_layer = getattr(context, "view_layer", None)
+    try:
+        if view_layer is not None and view_layer.objects.active == obj:
+            view_layer.objects.active = None
+    except (RuntimeError, ReferenceError):
+        pass
+
+    try:
+        for collection in list(obj.users_collection):
+            collection.objects.unlink(obj)
+    except (RuntimeError, ReferenceError):
+        pass
+
+    bpy.data.objects.remove(obj, do_unlink=True)
+    _tag_ui_redraw(context)
+    return True
+
+
 def context_mode_to_mode_set(context_mode):
     """将 context.mode 的枚举值转换为 bpy.ops.object.mode_set 接受的模式。
 

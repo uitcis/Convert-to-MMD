@@ -1,4 +1,4 @@
-# dev —— 非插件内容
+﻿# dev —— 非插件内容
 
 **这个目录不属于 Blender 插件本体，不会被打进发行包。**
 
@@ -13,8 +13,16 @@ README.md LICENSE CHANGELOG.md`，`dev/` 不在其中，所以这里放什么都
 
 ```
 dev/
+├── run_all_checks.ps1         一条命令跑完：语法 → 单测 → 域划分 → 四工程全链路
 ├── test_mapping_core.py       骨骼映射算法单测（不需要 Blender）
 ├── test_apose_validate.py     A-Pose 输入校验提示文案单测（不需要 Blender）
+├── test_armature_merge.py     多骨架合并命名规则单测（不需要 Blender）
+├── _smoke52_chain.py          真实模型全链路：自动映射 → 重命名 → 重建 → 清理（输出 PROBLEM_COUNT）
+├── _probe_unified.py          每套骨架实际走了哪条域读法（bottom_up / 无域）
+├── _probe_bottomup.py         第 2 步验证：脚 → 髋 → 沿中轴向上
+├── _probe_arms.py             第 3 步验证：从躯干长出的臂根是不是真手臂
+├── _probe_rig.py              蒂法 1820 骨那套读法的卡点
+├── _probe_space.py            坐标系核查：骨架矩阵 / 网格矩阵是否同一空间
 ├── check_baseline.py          基线检查：filled/solid/low/链断裂 + 关键字段（支持 --armature）
 ├── check_core.py              核心骨取值核对
 ├── check_chain.py             14 类错配探针（父子关系反了应被否决）
@@ -53,13 +61,85 @@ dev/
 └── reference/                 本地参考资料（.gitignore 忽略，不进仓库）
 ```
 
+## 骨骼域划分：从脚往上看（当前唯一机制）
+
+`tools/mapping_detect.py` 里域划分只剩一套读法，入口是 `fit_regions_unified()`：
+
+```
+最低处成对的双脚 → 两条腿的交汇点 = 髋 → 沿中轴向上走到最高
+                → 全身朝两侧伸得最远的一对 = 双臂 → 剩下的全是躯干
+```
+
+- 全程不看骨名，无候选枚举、无逐项打分、无第二套算法兜底。
+- 两个 O(N) 基础件：`_subtree_stats()`（一次后序扫描给出每根骨的子树最外
+  侧距离与最高点）、`_torso_axis_from_hip()`（按深度降序的 DP 表）。早期版本
+  对每根骨重算子树，蒂法 2907 骨那套退化成 O(N²)，直接把 Blender 跑崩
+  （exit `-1073741819`），改完 O(N) 才稳定。
+- 读不出来时返回 `None`，由 `mapping_solve` 里既有的「没有域就用宽松约束」
+  分支接管，不再换第二种读法重算。
+
+常量只有三个尺度，全部相对身高：`ARM_MIN_REACH`（0.10H）、`ARM_PAIR_RATIO`
+（0.7）、`ARM_MIN_ATTACH`（0.60H）。
+
+已删除（连同依赖链）：`fit_humanoid_regions`、`_limb_shape`、`_ramp`、
+`_limb_penalty`、`_pair_cost`、`_limb_pair_ok`、`_torso_axis_chain`、
+`_is_axial_bone`、`_arms_from_torso`，以及 `REGION_ARM_*`、`REGION_MAX_COST`、
+`TORSO_*` 等旧常量。`REGION_LEG_*` 保留，因为 `detect_posture` 的 `_find_hip`
+还在用。
+
+四套工程实测（`dev/_probe_unified.py` 与 `dev/_smoke52_chain.py`）：
+
+| 工程 | 骨架 | 髋 | 臂 / 腿 / 躯干 | 字段 |
+|---|---|---|---|---|
+| 镜 | SK_0102503000029.ao | pelvis | 29/29 · 8/8 · 47 | 58/64 |
+| 镜 | SK_01025020029.ao | — | 无域（本就没有腿） | — |
+| 04 | PC_FP_Female_Blue04.ao | Bip002-Spine | 36/36 · 5/5 · 7 | 55/64 |
+| 04 | PC_TP_Female_Blue04.ao | Bip001-Pelvis001 | 26/28 · 8/8 · 47 | |
+| ElfGirl | Armature | Bip001-Pelvis | 10/10 · 4/4 · 44 | 38/64 |
+| 蒂法 | Tifa_Default_Armature | DEF-Hip | 54/51 · 13/13 · 223 | 59/64 |
+| 蒂法 | Tifa_metarig | Hip | 56/51 · 19/19 · 588 | |
+| 蒂法 | Tifa_rig | ORG-Hip | 221/214 · 65/65 · 1255 | |
+
+04 的 55 是预期值：`control_center_bone` 以前绑在占位骨 `World_Dummy`
+（置信度 0.41），现在留空交给「重建标准骨骼」生成真正的 センター。
+
+## 多骨架合并：同名即同骨
+
+`tools/merge_plan.py` 只回答两件事：哪些骨并进主骨架、哪些骨新建。
+
+- 次骨架的骨名与主骨架（或此前已并入的骨）同名 → 视为同一根骨，**不加任何
+  来源前缀**，不重复新建；子骨直接挂到主骨架那根同名父骨上，顶点组本来就
+  同名，无需改名（`dev/verify_armature_merge.py --synthetic` 覆盖这条路径）。
+- 不同名 → 按世界位置新建，与旧行为一致。
+- 同名但两套骨架里位置差超过 `MERGED_DRIFT_WARN`（0.05 m）会在合并报告里
+  提示核对，防止把「同名不同物」并到一起。
+
+实测（`dev/run_all_checks.ps1` 第 4 段）：
+
+| 工程 | 主骨架 | 并入的同名骨 | 新建 | 合并后总骨 | 字段 |
+|---|---|---|---|---|---|
+| 镜 | SK_0102503000029.ao | 23（15 + 8） | 178 | 299 | 58/64 |
+| 04 | PC_TP_Female_Blue04.ao | 0（Bip001/Bip002 名称不同） | 89 | 206 | 55/64 |
+| 蒂法 | Tifa_rig | 998（333 + 665） | 89→裁回 | 1820 | 59/64 |
+
+蒂法那两套次骨架（Default / metarig）在合并后没有贡献任何字段，按「没贡献
+就退回独立」的既有规则被还原，共享名的那 998 根骨本来就属于主骨架，所以
+总骨数回到 1820。镜这次两套次骨架都留下了（旧版带前缀时第二套被判无贡献）。
+
 ## 常用命令
 
 以下命令都在**仓库根目录**执行。
 
 ```bash
-# 单测（141 项，纯 Python，无需 Blender）
-python -m unittest discover -s dev -p "test_*.py"
+# 一条命令跑完全部检查：语法 → 单测(171 项) → 域划分来源 → 四工程全链路
+#   加 -SkipChain 跳过全链路（约 20 秒）；-Blender/ -Models 可覆盖路径
+powershell -ExecutionPolicy Bypass -File dev/run_all_checks.ps1
+
+# 单测（171 项，纯 Python，无需 Blender）
+python -m unittest dev.test_mapping_core dev.test_apose_validate dev.test_armature_merge
+
+# 域划分来源：每套骨架实际走了哪条读法（现有只有 bottom_up）
+"$BLENDER" -b --factory-startup --python dev/_probe_unified.py -- model.blend
 
 # 泛化探针（四套命名体系，核心骨应 15/15）
 python dev/generality_probe.py

@@ -32,17 +32,19 @@ sys.modules["convert_to_mmd"] = _pkg
 _spec.loader.exec_module(_pkg)
 
 from convert_to_mmd.tools import mapping_core as core  # noqa: E402
+from convert_to_mmd.tools import mapping_score, mapping_solve  # noqa: E402
 from convert_to_mmd.tools.auto_bone_mapping import (  # noqa: E402
     build_features, detect_side_axis)
 
 SLOW_MS = 1500.0
 # 临时放宽搜索上限做对照实验：SEARCH_CAP=5000000 看精确解质量
+# （常量居住在各使用方模块，补丁要打过去）
 if os.environ.get("SEARCH_CAP"):
-    core.MAX_SEARCH_NODES = int(os.environ["SEARCH_CAP"])
+    mapping_solve.MAX_SEARCH_NODES = int(os.environ["SEARCH_CAP"])
 # NO_EDIT=1 关闭编辑距离档（阈值抬到 1.1 使其永不命中），用于评估
 # 「这档 0.15 分到底值不值 40% 耗时」
 if os.environ.get("NO_EDIT"):
-    core.EDIT_MIN_RATIO = 1.1
+    mapping_score.EDIT_MIN_RATIO = 1.1
 
 
 def probe_one(label, armature):

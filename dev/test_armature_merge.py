@@ -50,36 +50,33 @@ class VariantPairTests(unittest.TestCase):
         self.assertIsNone(merge_plan.variant_pair("Body_L", "body_l"))
 
 
-class SourcePrefixTests(unittest.TestCase):
-    def test_uses_diff_token(self):
-        self.assertEqual(merge_plan.source_prefix("FP"), "FP_")
-
-    def test_empty_falls_back(self):
-        self.assertEqual(merge_plan.source_prefix(""), "S_")
-
-    def test_strips_illegal_characters(self):
-        self.assertEqual(merge_plan.source_prefix("F.P."), "FP_")
-
-
 class PlanBoneNamesTests(unittest.TestCase):
     def test_no_conflict_keeps_name(self):
         existing = {"Hips", "Spine"}
-        self.assertEqual(
-            merge_plan.plan_bone_names(["Arm", "Leg"], existing, "FP_"),
-            {"Arm": "Arm", "Leg": "Leg"})
+        mapping, merged = merge_plan.plan_bone_names(["Arm", "Leg"], existing)
+        self.assertEqual(mapping, {"Arm": "Arm", "Leg": "Leg"})
+        self.assertEqual(merged, set())
         self.assertEqual(existing, {"Hips", "Spine", "Arm", "Leg"})
 
-    def test_conflict_gets_prefix(self):
+    def test_conflict_merges_into_existing(self):
         existing = {"Head", "Spine"}
-        self.assertEqual(
-            merge_plan.plan_bone_names(["Head", "Arm"], existing, "FP_"),
-            {"Head": "FP_Head", "Arm": "Arm"})
+        mapping, merged = merge_plan.plan_bone_names(["Head", "Arm"], existing)
+        self.assertEqual(mapping, {"Head": "Head", "Arm": "Arm"})
+        self.assertEqual(merged, {"Head"})
+        # 并入的骨不扩充集合，集合里不会出现重名项
+        self.assertEqual(existing, {"Head", "Spine", "Arm"})
 
-    def test_prefix_also_conflicts_gets_serial(self):
-        existing = {"Head", "FP_Head"}
-        self.assertEqual(
-            merge_plan.plan_bone_names(["Head"], existing, "FP_"),
-            {"Head": "FP_Head.001"})
+    def test_never_adds_prefix(self):
+        existing = {"Head"}
+        mapping, _merged = merge_plan.plan_bone_names(["Head", "Head"], existing)
+        self.assertEqual(mapping, {"Head": "Head"})
+
+    def test_second_secondary_merges_into_first(self):
+        existing = {"Hips"}
+        _, merged_a = merge_plan.plan_bone_names(["Arm"], existing)
+        _, merged_b = merge_plan.plan_bone_names(["Arm"], existing)
+        self.assertEqual(merged_a, set())
+        self.assertEqual(merged_b, {"Arm"})
 
 
 class BothSidesTests(unittest.TestCase):

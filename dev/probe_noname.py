@@ -26,6 +26,7 @@ sys.modules["convert_to_mmd"] = _pkg
 _spec.loader.exec_module(_pkg)
 
 from convert_to_mmd.tools import mapping_core as core  # noqa: E402
+from convert_to_mmd.tools import mapping_detect  # noqa: E402
 from convert_to_mmd.tools.auto_bone_mapping import (  # noqa: E402
     build_features, detect_side_axis)
 
@@ -71,7 +72,7 @@ def main():
     if "--" not in argv:
         print("用法：-- <model.blend> [...]")
         return 1
-    original = core._named_side_pairs
+    original = mapping_detect._named_side_pairs
     for model in argv[argv.index("--") + 1:]:
         bpy.ops.wm.open_mainfile(filepath=model)
         print(f"MODEL {os.path.basename(model)}")
@@ -84,20 +85,20 @@ def main():
             extent = points.max(axis=0) - points.min(axis=0)
             scale = float(np.sqrt((extent ** 2).sum())) or 1.0
 
-            core._named_side_pairs = original
+            mapping_detect._named_side_pairs = original
             truth = detect_side_axis(features, up_axis)
             pair_count = len([1 for l, r in original(
                 features, include_middle=True)
                 if l in features and r in features])
 
-            core._named_side_pairs = lambda *a, **k: []
+            mapping_detect._named_side_pairs = lambda *a, **k: []
             fallback = detect_side_axis(features, up_axis)
 
             normal, best, second = search_normal(points, scale)
             sym_side = int(np.argmax(np.abs(normal)))
             margin = best / max(second, 1e-9)
 
-            core._named_side_pairs = original
+            mapping_detect._named_side_pairs = original
             ok = "OK" if fallback == truth and sym_side == truth else "DIFF"
             print(f"  {armature.name:<28s} bones={len(features):<5d} "
                   f"pairs={pair_count:<4d} TRUE={AXIS[truth]} "

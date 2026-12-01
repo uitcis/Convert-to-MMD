@@ -7,15 +7,27 @@ import tempfile
 import bpy
 
 from .. import bone_utils
-from ..tools.armature_merge import format_report_lines, merge_for_mapping
+from ..tools.armature_merge import (
+    discard_backups, format_report_lines, merge_all_then_decide,
+    merge_for_mapping,
+)
 from ..tools.auto_bone_mapping import (
     FIELD_ORDER, field_label, invalidate_preset_cache, solve_mapping,
 )
 
 
-def _report_path():
-    """依据报告固定的临时文件路径（每次运行覆盖）。"""
-    return os.path.join(tempfile.gettempdir(), "convert_to_mmd_mapping_report.txt")
+def _report_path(armature_name=""):
+    """本次运行的独立报告路径。
+
+    文件名带时间戳与骨架名，避免同时开两个 Blender 时互相覆盖上一次报告。
+    """
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    name = (armature_name or "").strip() or "armature"
+    safe = "".join(ch if (ch.isalnum() or ch in "-_") else "_"
+                   for ch in name)[:40]
+    return os.path.join(
+        tempfile.gettempdir(),
+        f"convert_to_mmd_mapping_report_{stamp}_{safe}.txt")
 
 
 def _build_report(filled, low_conf, stats, armature_name):
@@ -102,32 +114,31 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         # 预设可能在上次运行后被导入/修改，名称库必须重建
         invalidate_preset_cache()
 
-        # 同一角色被拆成多套骨架时先合并，避免只映射到其中一半身体
-        merge_report = None
+        # 先把所有骨架并成一套，在合并结果上识别，再按识别结果裁掉「没有
+        # 符合条件的骨骼」的骨架：并 -> 识别 -> 依识别结果定合并名单。
         try:
-            merge_report = merge_for_mapping(armature)
+            outcome = merge_all_then_decide(armature, solve_mapping)
         except Exception as exc:  # 合并中途失败时骨架可能只并了一半，不能继续
-            self.report({'WARNING'}, f"自动合并多骨架失败，已中止（可撤销）：{exc}")
+            self.report({'WARNING'}, f"自动合并多骨架失败，已中止：{exc}")
             return {'CANCELLED'}
-        if merge_report and merge_report.get("merged"):
-            armature = merge_report.get("armature") or armature
+        armature = outcome["armature"] or armature
+        merge_report = outcome["report"]
+        filled = outcome["filled"]
+        low_conf = outcome["low_conf"]
+        stats = outcome["stats"]
+        if merge_report:
+            if merge_report.get("dropped"):
+                self.report({'INFO'}, "未参与识别、已退回独立的骨架："
+                            + "、".join(merge_report["dropped"]))
             if merge_report.get("duplicate_names"):
                 self.report({'WARNING'}, "合并后仍有重名骨骼："
                             + "、".join(merge_report["duplicate_names"][:5]))
             if not merge_report.get("mesh_binding_ok"):
                 self.report({'WARNING'}, "合并后有网格未正确绑定到主骨架，请检查")
-        else:
-            merge_report = None
-
-        try:
-            filled, low_conf, stats = solve_mapping(armature)
-        except Exception as exc:  # 数据异常时给出可见反馈，而不是静默失败
-            self.report({'WARNING'}, f"自动骨骼映射失败: {exc}")
-            return {'CANCELLED'}
-
-        if not stats:
-            self.report({'WARNING'}, "骨架中没有可用于识别的骨骼")
-            return {'CANCELLED'}
+            # 合并已定稿：中间用于退回次骨架的备份不再保留
+            removed = discard_backups(merge_report)
+            if removed:
+                self.report({'INFO'}, f"已清理合并备份 {removed} 个")
         stats["merge"] = merge_report
 
         for field, candidate in filled.items():
@@ -147,12 +158,15 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         low_conf_lines = [f"{field_label(field)} {score:.2f}（{reason}）"
                           for field, score, reason in low_conf]
         scene.auto_map_summary = summary
+        # 记下映射依据的是哪套骨架：字段是场景级共享的，切到另一套
+        # 骨架再执行 A-Pose 等步骤时，能据此给出「用错骨架」的提示
+        scene.auto_map_armature = armature.name
         scene.auto_map_low_confidence = "\n".join(low_conf_lines)
         scene.auto_map_low_conf_fields = ",".join(
             field for field, _score, _reason in low_conf)
 
         # 写临时报告，路径保存到场景属性
-        path = _report_path()
+        path = _report_path(armature.name)
         try:
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(_build_report(filled, low_conf, stats, armature.name))

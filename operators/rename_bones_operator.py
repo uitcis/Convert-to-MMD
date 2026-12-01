@@ -59,7 +59,7 @@ class OBJECT_OT_rename_to_mmd(bpy.types.Operator):
         if old_backup_name in bpy.data.objects:
             try:
                 old_backup_obj = bpy.data.objects[old_backup_name]
-                bpy.data.objects.remove(old_backup_obj, do_unlink=True)
+                bone_utils.safe_remove_object(old_backup_obj, context)
                 print(f"[Convert-to-MMD] 已删除旧备份: {old_backup_name}")
             except Exception as e:
                 print(f"[Convert-to-MMD] 删除旧备份失败: {e}")

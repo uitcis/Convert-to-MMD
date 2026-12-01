@@ -1,7 +1,8 @@
 bl_info = {
     "name": "Convert to MMD",
     "author": "UITCIS(空想幻灵)",
-    "version": (2, 6),
+    # 与 CHANGELOG / Release Tag 的 1.x 版本号对齐（此前长期停留在 2,6）
+    "version": (1, 7, 0),
     "blender": (4, 0, 0),  # 最低支持 Blender 4.0
     "location": "View3D > Sidebar",
     "description": "Plugin to automatically rename and complete missing bones for MMD format",
@@ -77,7 +78,7 @@ class OBJECT_OT_cleanup_backups(bpy.types.Operator):
                          or (obj_data is not None and obj_data.name.endswith("_backup")))
             if is_backup:
                 try:
-                    bpy.data.objects.remove(obj, do_unlink=True)
+                    bone_utils.safe_remove_object(obj, context)
                     removed_count += 1
                 except Exception as e:
                     print(f"[Convert-to-MMD] 清理备份对象失败: {obj.name} - {e}")
@@ -191,6 +192,11 @@ def register():
         description="最近一次自动骨骼映射依据的临时文件路径",
         default="",
     )
+    bpy.types.Scene.auto_map_armature = bpy.props.StringProperty(
+        name="映射来源骨架",
+        description="最近一次自动映射所依据的骨架名，用于提示字段与当前骨架是否一致",
+        default="",
+    )
 
 
 def unregister():
@@ -206,7 +212,7 @@ def unregister():
     # 安全删除属性，忽略不存在的情况
     for attr_name in ["preset_enum", "my_enum", "auto_map_summary",
                       "auto_map_low_confidence", "auto_map_low_conf_fields",
-                      "auto_map_report_path"]:
+                      "auto_map_report_path", "auto_map_armature"]:
         try:
             delattr(bpy.types.Scene, attr_name)
         except AttributeError:

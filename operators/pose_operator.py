@@ -28,7 +28,15 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
         if issues:
             for line in apose_validate.build_detail_lines(issues):
                 print(line)
-            self.report({'WARNING'}, apose_validate.build_message(issues))
+            message = apose_validate.build_message(issues)
+            # 字段是场景级共享的：若最近一次自动映射是针对另一套骨架，
+            # 这里报的「骨骼不存在」其实是切错了骨架，先点明再让人改字段
+            mapped = getattr(scene, "auto_map_armature", "")
+            if mapped and mapped != obj.name:
+                message += (f"。提示：当前字段来自骨架「{mapped}」的映射结果，"
+                            f"正在操作的是「{obj.name}」，"
+                            f"请切回该骨架或重新点「自动识别骨骼映射」")
+            self.report({'WARNING'}, message)
             return {'CANCELLED'}
 
         body_names = {
