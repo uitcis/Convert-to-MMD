@@ -729,6 +729,32 @@ def _enforce_unique_bones(filled, low_conf):
     return removed
 
 
+# 控制骨：MMD 层级 全ての親 → センター → グルーブ 的中间那两根，
+# 外加 PMX 的操作中心。它们不是几何意义上的骨，位置、名称、父子
+# 关系必须同时成立，宁可留空也不能填错的骨。
+_CONTROL_BONE_FIELDS = ("center_bone", "groove_bone", "control_center_bone")
+
+
+def _blank_low_conf_controls(filled, low_conf):
+    """控制骨置信度不足时留空，交给用户手填。
+
+    其余字段的既定策略是「填上 + 标红警告」，控制骨不适用：分数不够通常
+    只是同高度、名字带 root/center 的旁支骨顶上来（面部根骨、
+    挂点骨都属于这一类），填进 センター 会把整条控制链的父子关系带歪，
+    比空着更难改。留空并把原因写进低置信列表。
+    """
+    for field in _CONTROL_BONE_FIELDS:
+        candidate = filled.get(field)
+        if not candidate or not candidate.get("low_confidence"):
+            continue
+        score = candidate.get("score", 0.0)
+        filled.pop(field, None)
+        # _mark_low_confidence 已为它记过一条「置信度低于阈值」，这里换成
+        # 更具体的说明，避免同一字段在报告里出现两次。
+        low_conf[:] = [item for item in low_conf if item[0] != field]
+        low_conf.append((field, score, "控制骨置信度不足，留空手填"))
+
+
 
 def _demote_center(assignments, features, ctx):
     """センター 的落点修正：骨盆骨归下半身，且不能落在上半身之上。
@@ -1119,6 +1145,8 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
     # 终局断言：上面的各条分支都可能引入「两个字段指向同一根骨」。
     # 这里统一清理，避免重命名阶段才发现并整次取消。
     _enforce_unique_bones(filled, low_conf)
+    # 控制骨（センター / グルーブ / 操作中心）低置信留空，其余字段仍标红保留。
+    _blank_low_conf_controls(filled, low_conf)
     result_stats = _build_stats(features, filled, low_conf, nodes, ctx)
     return filled, low_conf, result_stats
 
