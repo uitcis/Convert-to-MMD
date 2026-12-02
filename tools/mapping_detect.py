@@ -1683,6 +1683,10 @@ def _find_palm_bones(features, span, side_axis=0):
     """
     if span <= 0:
         return set()
+    # 有蒙皮时手掌由接缝认定（与手指推断同一套证据）。
+    tables = _seam_tables(features)
+    if tables is not None:
+        return _palms_by_seam(features, span, side_axis, tables)
     max_len = FINGER_LEN_RATIO * span
     max_depth = max((f.depth for f in features.values()), default=0)
     if max_depth <= 0:
@@ -1775,6 +1779,368 @@ def _chain_head_dir(features, chain):
     return _vunit(direction)
 
 
+# ------------------------------------------------------------------ 蒙皮接缝
+# 同一顶点同时受两根骨影响，说明这两根骨在同一块皮肤上相邻。手掌是一整
+# 块由掌骨承重的皮肤，五根手指的第 1 节都长在它上面，于是在蒙皮上留下
+# 「一根骨对多条指链」的连续接缝；前臂、腕、头发挂点、胸饰都没有这种
+# 接缝。这条证据与骨长、链数、包围盒无关，是「模型已经绑好」这件事本身
+# 的产物，所以只在真有蒙皮数据时启用。
+SEAM_WEIGHT = 0.01        # 同一顶点上两骨权重都超过它才算接缝
+SEAM_MIN_VERTS = 50       # 候选手掌至少要有这么多受影响顶点（指骨量级）
+SEAM_COVER_MIN = 4        # 手掌至少要接上这么多条指链（本侧不足时按链数降）
+THUMB_OUTLIER_MIN = 0.05  # 拇指方向离群度下限
+THUMB_OUTLIER_RATIO = 1.8 # 拇指离群度至少是次大者的这么多倍
+
+_SEAM_OWNER = None
+_SEAM_VERTS = {}
+_SEAM_ADJ = {}
+_SEAM_ANCHOR = {}
+_SEAM_BOUNDS = {}
+
+
+def set_skin_seams(features, vcount, adj, anchor=None, bounds=None):
+    """登记一次蒙皮接缝统计，特征字典必须与后续推断用的同一份。
+
+    anchor 是 {骨名: 顶点坐标}：该骨影响范围内离骨 head 最近的那个网格
+    顶点。它把骨 head 落到皮肤上的真实位置，用于给四指排序。
+    """
+    global _SEAM_OWNER, _SEAM_VERTS, _SEAM_ADJ, _SEAM_ANCHOR, _SEAM_BOUNDS
+    _SEAM_OWNER = features
+    _SEAM_VERTS = vcount or {}
+    _SEAM_ADJ = adj or {}
+    _SEAM_ANCHOR = anchor or {}
+    _SEAM_BOUNDS = bounds or {}
+
+
+def clear_skin_seams():
+    """丢掉接缝数据，避免下一份特征字典误用上一次的统计。"""
+    global _SEAM_OWNER, _SEAM_VERTS, _SEAM_ADJ, _SEAM_ANCHOR, _SEAM_BOUNDS
+    _SEAM_OWNER = None
+    _SEAM_BOUNDS = {}
+    _SEAM_VERTS = {}
+    _SEAM_ADJ = {}
+    _SEAM_ANCHOR = {}
+
+
+def _seam_tables(features):
+    """取与本份特征配套的 (顶点数, 接缝计数)；没有蒙皮时返回 None。"""
+    if _SEAM_OWNER is not None and _SEAM_OWNER is features:
+        return _SEAM_VERTS, _SEAM_ADJ
+    return None
+
+
+def _seam_count(adj, first, second):
+    key = (first, second) if first <= second else (second, first)
+    return adj.get(key, 0)
+
+
+def _hand_bounds(features, palm, adj, max_len):
+    """整只手在网格上占的范围：手掌与各指骨皮肤包围盒的并集。
+
+    参照系是网格：先看这块皮肤铺到哪，范围就画到哪。范围只往手掌的
+    子树里收——手指全长在那上面——外加与手掌直接有接缝的骨（拇指常
+    挂在腕下）。不向外扩，袖口、护臂这类挂在腕以上的东西进不来。
+    """
+    if _SEAM_OWNER is None or _SEAM_OWNER is not features:
+        return None
+    boxes = _SEAM_BOUNDS
+    box = boxes.get(palm)
+    if box is None:
+        return None
+    neighbors = {}
+    for first, second in adj:
+        neighbors.setdefault(first, []).append(second)
+        neighbors.setdefault(second, []).append(first)
+    region = {palm}
+    stack = [(palm, 0)]
+    while stack:
+        name, depth = stack.pop()
+        if depth >= 4 or name not in features:
+            continue
+        for child in features[name].children:
+            if child in region or child not in features:
+                continue
+            if features[child].length > max_len:
+                continue
+            region.add(child)
+            stack.append((child, depth + 1))
+    for other in neighbors.get(palm, ()):
+        if (other in features and other not in region
+                and features[other].length <= max_len):
+            region.add(other)
+    lo = [box[0], box[1], box[2]]
+    hi = [box[3], box[4], box[5]]
+    for name in region:
+        other_box = boxes.get(name)
+        if other_box is None:
+            continue
+        for axis in range(3):
+            if other_box[axis] < lo[axis]:
+                lo[axis] = other_box[axis]
+            if other_box[axis + 3] > hi[axis]:
+                hi[axis] = other_box[axis + 3]
+    return lo + hi
+
+
+def _in_bounds(point, box, margin=0.0):
+    """点是否落在范围里；margin 是各轴按范围尺寸放宽的比例。"""
+    if box is None:
+        return True
+    for axis in range(3):
+        slack = (box[axis + 3] - box[axis]) * margin
+        if point[axis] < box[axis] - slack:
+            return False
+        if point[axis] > box[axis + 3] + slack:
+            return False
+    return True
+
+def _enumerate_chains(features, max_len):
+    """从末端向上枚举指链：一段每节都细长、中途不分叉的路。
+
+    手掌挂着多个子骨，往上走一步就分叉，所以链首天然停在第 1 节指骨；
+    拇指挂在腕下时也能从它自己的末端一路收进来，不必再向腕借链。
+    """
+    out = set()
+    for leaf, feature in features.items():
+        if feature.children:
+            continue
+        path = [leaf]
+        node = leaf
+        for _ in range(3):
+            parent = features.get(features[node].parent)
+            if parent is None or parent.length > max_len:
+                break
+            if len(parent.children) > 1:
+                break
+            path.insert(0, parent.name)
+            node = parent.name
+        if len(path) >= FINGER_CHAIN_MIN:
+            out.add(tuple(path))
+    return sorted(out)
+
+
+def _drop_suffix(chains):
+    """去掉被更长链包含的尾部链：同一根手指被不同末端各数了一遍。"""
+    kept = []
+    for chain in sorted(chains, key=len, reverse=True):
+        if any(chain == other[len(other) - len(chain):] for other in kept):
+            continue
+        kept.append(chain)
+    return kept
+
+
+def _side_chains(features, max_len, vcount, side_axis, sign):
+    """本侧所有带蒙皮的指链。"""
+    raw = [chain for chain in _enumerate_chains(features, max_len)
+           if features[chain[0]].head[side_axis] * sign > 0]
+    return _drop_suffix([chain for chain in raw
+                         if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2])
+
+
+def _palm_by_seam(features, span, side_axis, sign, chains, vcount, adj):
+    """用接缝覆盖挑手掌骨，返回 (手掌名, 接缝命中的链首, 归属链)。
+
+    候选骨还要满足「位于骨架末端、离中轴、不挂在脊柱下」这三条位置
+    约束——下巴、头饰、胸饰同样挂着多条短链，但它们贴在中轴或挂在
+    脊柱链的骨下面。链数上下限、根距、方向平行、包围盒一概不用：
+    手掌由接缝认定，指头由方向离群认定。
+    """
+    need = min(SEAM_COVER_MIN, len(chains))
+    if need <= 0:
+        return None, [], []
+    max_depth = max((f.depth for f in features.values()), default=0)
+    spine = detect_spine_chain(features)
+    if max((features[n].z_pct for n in spine), default=0.0) < 0.8:
+        spine = set()
+    heads = {chain[0] for chain in chains}
+    rows = []
+    for name, feature in features.items():
+        if vcount.get(name, 0) < SEAM_MIN_VERTS:
+            continue
+        if feature.head[side_axis] * sign <= 0:
+            continue
+        if max_depth > 0 and feature.depth < max_depth * 0.30:
+            continue
+        if abs(feature.head[side_axis]) < FIVE_LINE_MIN_BRANCH * span:
+            continue
+        if feature.parent in spine:
+            continue
+        hit = [head for head in heads if _seam_count(adj, name, head) > 0]
+        if not hit:
+            continue
+        total = sum(_seam_count(adj, name, head) for head in hit)
+        rows.append((len(hit), total, name, sorted(hit)))
+    if not rows:
+        return None, [], []
+    rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
+    cover, _total, palm, hit = rows[0]
+    if cover < need:
+        return None, [], []
+    owned = [chain for chain in chains if chain[0] in set(hit)]
+    # 接缝只负责认手掌；链的归属按拓扑补齐——护手、拳套下面承重的手指
+    # 与掌骨没有接缝，但确实挂在手掌下，漏掉会让指序整体错位。
+    topo = [tuple(chain) for chain in _collect_finger_chains(
+        features, features[palm], FINGER_LEN_RATIO * span)
+        if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2]
+    owned = _drop_suffix(owned + [chain for chain in topo if chain not in owned])
+    return palm, hit, owned
+
+
+def _mesh_anchor(feature, anchors=None):
+    """这根骨在网格上的位置：受它独占的皮肤（顶点最大权重归它）的中心。
+
+    参照系是网格而不是骨架：先看皮肤上这块肉长在哪，再让骨骼去对号。
+    骨 head 只是关节位置，手指张开时会和皮肤错开；独占顶点不会被邻指
+    拉扯，比加权质心干净。没有蒙皮时退回骨 head。
+    """
+    if anchors:
+        point = anchors.get(feature.name)
+        if point is not None:
+            return tuple(point)
+    if feature.weight_centroid is not None:
+        return tuple(feature.weight_centroid)
+    return tuple(feature.head)
+
+
+def _order_by_seam(features, chains):
+    """定拇指与四指顺序。返回 (拇指下标, 其余下标序列)。
+
+    拇指：四指近乎平行，拇指的掌骨不在这排里、指向必然分叉，所以取
+    「偏离平均指向最大」的一条，并要求它明显大于次大者，否则整手留空。
+    四指：把指长方向从「网格落点」里投影掉，只在垂直平面内按横向位置
+    排，再看拇指的落点落在哪一端，决定 index → pinky 的方向。
+    没有可用主轴时返回 None，排不出横轴时返回 (拇指下标, None)。
+    """
+    if len(chains) < 3:
+        return None
+    anchors = _SEAM_ANCHOR if _SEAM_OWNER is features else None
+    roots = []
+    dirs = []
+    for chain in chains:
+        root = features.get(chain[0])
+        tip = features.get(chain[-1])
+        if root is None or tip is None:
+            return None
+        direction = _vunit(_vsub(tip.head, root.head))
+        if direction is None:
+            return None
+        roots.append(_mesh_anchor(root, anchors))
+        dirs.append(direction)
+    acc = [0.0, 0.0, 0.0]
+    for direction in dirs:
+        acc = [acc[i] + direction[i] for i in range(3)]
+    main = _vunit(tuple(acc))
+    if main is None:
+        return None
+    dev = [1.0 - _vdot(direction, main) for direction in dirs]
+    order = sorted(range(len(chains)), key=lambda i: -dev[i])
+    thumb = order[0]
+    second = dev[order[1]]
+    if dev[thumb] < THUMB_OUTLIER_MIN:
+        return None
+    if second > 1e-6 and dev[thumb] < THUMB_OUTLIER_RATIO * second:
+        return None
+
+    rest = [i for i in range(len(chains)) if i != thumb]
+    flat = {}
+    for i in rest:
+        proj = _vdot(roots[i], main)
+        flat[i] = tuple(roots[i][k] - proj * main[k] for k in (0, 1, 2))
+    best = None
+    for a in range(len(rest)):
+        for b in range(a + 1, len(rest)):
+            gap = _vlen(_vsub(flat[rest[a]], flat[rest[b]]))
+            if best is None or gap > best[0]:
+                best = (gap, rest[a], rest[b])
+    if best is None or best[0] < 1e-9:
+        return thumb, None
+    axis = _vunit(_vsub(flat[best[2]], flat[best[1]]))
+    if axis is None:
+        return thumb, None
+    center = tuple(sum(flat[i][k] for i in rest) / len(rest) for k in (0, 1, 2))
+    lat = {i: _vdot(_vsub(flat[i], center), axis) for i in rest}
+    seq = sorted(rest, key=lambda i: lat[i])
+    thumb_proj = _vdot(roots[thumb], main)
+    thumb_flat = tuple(roots[thumb][k] - thumb_proj * main[k]
+                       for k in (0, 1, 2))
+    thumb_lat = _vdot(_vsub(thumb_flat, center), axis)
+    if abs(thumb_lat - lat[seq[-1]]) < abs(thumb_lat - lat[seq[0]]):
+        seq.reverse()
+    return thumb, seq
+
+
+def _roles_by_seam(features, chains):
+    """把接缝法排好的链翻译成 {骨名: (手指类型, 节序号)}。"""
+    ordered = _order_by_seam(features, chains)
+    if ordered is None:
+        return {}
+    thumb_index, seq = ordered
+    infos = [{"chain": list(chain),
+              "seg_weights": _chain_seg_weights(features, chain)}
+             for chain in chains]
+    if seq is None:
+        start, end = _weighted_tail_span(infos[thumb_index], 3)
+        chain = infos[thumb_index]["chain"]
+        return {chain[i]: ("thumb", i - start) for i in range(start, end + 1)}
+    others = [infos[i] for i in seq[:len(FINGER_ORDER)]]
+    return _roles_from_sequence(infos[thumb_index], others)
+
+
+def _infer_hands_by_seam(features, span, side_axis):
+    """接缝法全流程：左右各自枚举链 → 接缝认手掌 → 拓扑补归属 → 定指序。
+
+    没有蒙皮数据时返回 None，由调用方退回纯几何判据。
+    """
+    tables = _seam_tables(features)
+    if tables is None:
+        return None
+    vcount, adj = tables
+    max_len = FINGER_LEN_RATIO * span
+    result, sides, domains = {}, {}, {}
+    for side, sign in (("left", 1.0), ("right", -1.0)):
+        chains = _side_chains(features, max_len, vcount, side_axis, sign)
+        if not chains:
+            continue
+        palm, _hit, owned = _palm_by_seam(
+            features, span, side_axis, sign, chains, vcount, adj)
+        if palm is None:
+            continue
+        # 网格圈范围：链首要落在这只手的皮肤范围里，才算它的手指。
+        # 范围由手掌与各指骨的皮肤包围盒拼成，袖口、护臂在范围外。
+        box = _hand_bounds(features, palm, adj, max_len)
+        if box is not None:
+            owned = [chain for chain in owned
+                     if _in_bounds(features[chain[0]].head, box, 0.15)]
+            if not owned:
+                continue
+        # 上肢域同时收手掌子树与归属链：Rigify 这类骨架的指骨与手掌是
+        # 兄弟节点（都挂在 MCH-Hand 下），只看子树会把手掌判空。
+        domain = _subtree_bones(features, palm)
+        for chain in owned:
+            domain.update(chain)
+        domains.setdefault(side, set()).update(domain)
+        for bone_name, role in _roles_by_seam(features, owned).items():
+            result[bone_name] = role
+            sides[bone_name] = side
+    return result, sides, domains
+
+
+def _palms_by_seam(features, span, side_axis, tables):
+    """两侧手掌骨名集合（供域划分兜底用）。"""
+    vcount, adj = tables
+    max_len = FINGER_LEN_RATIO * span
+    palms = set()
+    for sign in (1.0, -1.0):
+        chains = _side_chains(features, max_len, vcount, side_axis, sign)
+        if not chains:
+            continue
+        palm, _hit, _owned = _palm_by_seam(
+            features, span, side_axis, sign, chains, vcount, adj)
+        if palm is not None:
+            palms.add(palm)
+    return palms
+
+
 def infer_finger_roles(features, span, side_axis=None, up_axis=2):
     """按物理位置推断手指身份，返回 {骨名: (手指类型, 节序号)}。
 
@@ -1794,6 +2160,11 @@ def infer_finger_roles(features, span, side_axis=None, up_axis=2):
 
     if side_axis is None:
         side_axis = 0
+
+    # 有蒙皮时走接缝法：手掌由接缝认定，指头由方向离群认定。
+    by_seam = _infer_hands_by_seam(features, span, side_axis)
+    if by_seam is not None:
+        return by_seam
 
     # 按手掌骨分组收集手指链
     palms = _find_palm_bones(features, span, side_axis)

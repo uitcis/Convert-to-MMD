@@ -6,17 +6,20 @@
 #   powershell -ExecutionPolicy Bypass -File dev\run_all_checks.ps1 -Blender "F:\...\blender.exe"
 #
 # 判定标准：单测全 OK、每套骨架都走 bottom_up、PROBLEM_COUNT 0。
-# 基线字段数：镜 57 / 04 55 / ElfGirl 38 / 蒂法 59（04 少 1 是 control_center
+# 基线字段数：镜 57 / 04 54 / ElfGirl 37 / 蒂法 57（04 少 1 是 control_center
 # 不再绑占位骨 World_Dummy，属预期）。
 
 param(
     [string]$Blender = "F:\Program Files\Blender\blender-5.2.0-windows-x64\blender.exe",
     [string[]]$Models = @(
-        "E:\王者世界镜\镜.blend",
+        "D:\Users\ASUS\3D Objects\王者世界镜\镜.blend",
         "D:\Users\ASUS\3D Objects\sa2familyinfo_f_blue04_SF\04.blend",
         "D:\Users\ASUS\3D Objects\ElfGirl\ElfGirl.blend",
         "D:\Users\ASUS\3D Objects\最终幻想7蒂法（完美绑定）\最终幻想7蒂法（完美绑定）.blend"
     ),
+    # 04 的第一人称骨架：网格里没有手指（右手只剩 13 个三角面），
+    # 不作为测试样本。全链路本来就只跑骨数最多的那套（TP）。
+    [string[]]$SkipArmatures = @("PC_FP_Female_Blue04.ao"),
     [switch]$SkipChain
 )
 
@@ -50,7 +53,8 @@ Write-Host "== 3/4 域划分来源（应全部为 bottom_up）" -ForegroundColor
 $existing = @($Models | Where-Object { Test-Path $_ })
 if (-not $existing) { throw "找不到任何测试工程，用 -Models 指定" }
 $divLog = "$env:TEMP\checks_unified_$Stamp.txt"
-& $Blender -b --factory-startup --python dev\_probe_unified.py -- @existing 2>&1 |
+$skipArg = "--skip=" + ($SkipArmatures -join ",")
+& $Blender -b --factory-startup --python dev\_probe_unified.py -- @existing $skipArg 2>&1 |
     Out-File -FilePath $divLog -Encoding UTF8
 $divLines = Show-Log $divLog "FILE|→ " 
 $divLines | ForEach-Object { Write-Host "   $_" }

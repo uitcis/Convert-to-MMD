@@ -18,11 +18,24 @@ _pkg.register()
 from convert_to_mmd.tools.auto_bone_mapping import build_features  # noqa: E402
 from convert_to_mmd.tools import mapping_detect as md  # noqa: E402
 
-for path in sys.argv[sys.argv.index("--") + 1:]:
+args = sys.argv[sys.argv.index("--") + 1:]
+skip = set()
+paths = []
+for arg in args:
+    if arg.startswith("--skip="):
+        skip = {x for x in arg[len("--skip="):].split(",") if x}
+    else:
+        paths.append(arg)
+
+for path in paths:
     bpy.ops.wm.open_mainfile(filepath=path)
     print("\nFILE", os.path.basename(path))
-    for armature in [o for o in bpy.data.objects
-                     if o.type == "ARMATURE" and o.data.bones]:
+    armatures = [o for o in bpy.data.objects
+                 if o.type == "ARMATURE" and o.data.bones]
+    hit = [o.name for o in armatures if o.name in skip]
+    if hit:
+        print(" 跳过", ", ".join(hit))
+    for armature in [o for o in armatures if o.name not in skip]:
         features, span, diagonal, z_min, up_axis = build_features(armature)
         if not features:
             continue

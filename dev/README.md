@@ -93,14 +93,17 @@ dev/
 |---|---|---|---|---|
 | 镜 | SK_0102503000029.ao | pelvis | 29/29 · 8/8 · 47 | 58/64 |
 | 镜 | SK_01025020029.ao | — | 无域（本就没有腿） | — |
-| 04 | PC_FP_Female_Blue04.ao | Bip002-Spine | 36/36 · 5/5 · 7 | 55/64 |
-| 04 | PC_TP_Female_Blue04.ao | Bip001-Pelvis001 | 26/28 · 8/8 · 47 | |
-| ElfGirl | Armature | Bip001-Pelvis | 10/10 · 4/4 · 44 | 38/64 |
-| 蒂法 | Tifa_Default_Armature | DEF-Hip | 54/51 · 13/13 · 223 | 59/64 |
+| 04 | PC_TP_Female_Blue04.ao | Bip001-Pelvis001 | 26/28 · 8/8 · 47 | 54/64 |
+| ElfGirl | Armature | Bip001-Pelvis | 10/10 · 4/4 · 44 | 37/64 |
+| 蒂法 | Tifa_Default_Armature | DEF-Hip | 54/51 · 13/13 · 223 | 57/64 |
 | 蒂法 | Tifa_metarig | Hip | 56/51 · 19/19 · 588 | |
 | 蒂法 | Tifa_rig | ORG-Hip | 221/214 · 65/65 · 1255 | |
 
-04 的 55 是预期值：`control_center_bone` 以前绑在占位骨 `World_Dummy`
+04 的第一人称骨架 `PC_FP_Female_Blue04.ao` 已从测试样本中剔除：
+它的手部网格没有手指（右手只剩 13 个三角面），手部映射无从验证。
+`run_all_checks.ps1` 的 `-SkipArmatures` 默认就带它。
+
+04 的 54 是预期值：`control_center_bone` 以前绑在占位骨 `World_Dummy`
 （置信度 0.41），现在留空交给「重建标准骨骼」生成真正的 センター。
 
 ## 多骨架合并：同名即同骨

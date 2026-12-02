@@ -9,6 +9,7 @@ import re
 import bpy
 
 from . import mapping_core as core
+from . import mapping_detect as detect
 from . import merge_plan as core_plan
 
 FIELD_ORDER = core.FIELD_ORDER
@@ -107,6 +108,90 @@ def _point_segment_distance(point, head, tail, length):
         t = 1.0
     ex, ey, ez = px - t * dx, py - t * dy, pz - t * dz
     return (ex * ex + ey * ey + ez * ez) ** 0.5
+
+
+def _collect_skin_seams(armature, features):
+    """统计每根骨的影响顶点、两骨接缝，以及每根骨独占皮肤的中心。
+
+    接缝 = 同一顶点上两根骨的权重都超过 SEAM_WEIGHT，是「这两根骨在同
+    一块皮肤上相邻」的直接证据。手掌靠它认出来：掌骨与每根指骨的第 1
+    节之间必然有接缝，前臂、腕、头饰都没有这种一对多的接缝。
+    anchor 以网格为参照：每个顶点只归给权重最大的那根骨，这块独占
+    皮肤的中心就是该骨在网格上的实际位置，骨骼去匹配它。
+    """
+    try:
+        inv = armature.matrix_world.inverted()
+    except (ValueError, RuntimeError):
+        inv = None
+    meshes = _bound_meshes(armature)
+    if not meshes:
+        meshes = [obj for obj in bpy.data.objects
+                  if obj.type == "MESH"
+                  and any(group.name in features
+                          for group in obj.vertex_groups)]
+    vcount = {}
+    adj = {}
+    owned_sum = {}
+    owned_count = {}
+    bounds = {}
+    for mesh_obj in meshes:
+        group_to_bone = {group.index: group.name
+                         for group in mesh_obj.vertex_groups
+                         if group.name in features}
+        if not group_to_bone:
+            continue
+        try:
+            matrix = ((inv @ mesh_obj.matrix_world) if inv is not None
+                      else mesh_obj.matrix_world)
+        except (ValueError, RuntimeError):
+            matrix = mesh_obj.matrix_world
+        for vertex in mesh_obj.data.vertices:
+            pairs = [(group_to_bone[element.group], element.weight)
+                     for element in vertex.groups
+                     if element.group in group_to_bone
+                     and element.weight > detect.SEAM_WEIGHT]
+            if not pairs:
+                continue
+            co = matrix @ vertex.co
+            names = [name for name, _weight in pairs]
+            for name in names:
+                vcount[name] = vcount.get(name, 0) + 1
+                box = bounds.get(name)
+                if box is None:
+                    bounds[name] = [co[0], co[1], co[2],
+                                    co[0], co[1], co[2]]
+                else:
+                    if co[0] < box[0]:
+                        box[0] = co[0]
+                    if co[1] < box[1]:
+                        box[1] = co[1]
+                    if co[2] < box[2]:
+                        box[2] = co[2]
+                    if co[0] > box[3]:
+                        box[3] = co[0]
+                    if co[1] > box[4]:
+                        box[4] = co[1]
+                    if co[2] > box[5]:
+                        box[5] = co[2]
+            for i in range(len(names)):
+                for j in range(i + 1, len(names)):
+                    key = ((names[i], names[j]) if names[i] <= names[j]
+                           else (names[j], names[i]))
+                    adj[key] = adj.get(key, 0) + 1
+            top = max(pairs, key=lambda pair: pair[1])[0]
+            total = owned_sum.get(top)
+            if total is None:
+                owned_sum[top] = [co[0], co[1], co[2]]
+            else:
+                total[0] += co[0]
+                total[1] += co[1]
+                total[2] += co[2]
+            owned_count[top] = owned_count.get(top, 0) + 1
+    anchor = {}
+    for name, count in owned_count.items():
+        total = owned_sum[name]
+        anchor[name] = (total[0] / count, total[1] / count, total[2] / count)
+    return vcount, adj, anchor, bounds
 
 
 def _collect_weight_stats(armature, features, z_min, span, up_axis):
@@ -446,6 +531,12 @@ def build_features(armature):
             bone, depth_map[bone.name], max_depth, z_min, span, up_axis)
 
     _collect_weight_stats(armature, features, z_min, span, up_axis)
+    # 蒙皮接缝：手指推断的主证据。没绑网格时清空，让推断退回纯几何判据。
+    vcount, adj, anchor, bounds = _collect_skin_seams(armature, features)
+    if vcount:
+        detect.set_skin_seams(features, vcount, adj, anchor, bounds)
+    else:
+        detect.clear_skin_seams()
     _collect_envelope(armature, features)
     for feature in features.values():
         if feature.weight_centroid is not None and feature.weight_sum > 0:
