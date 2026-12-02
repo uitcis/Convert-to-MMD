@@ -22,3 +22,4 @@
 
 - 新增 `dev/probe_seam_infer.py`、`dev/probe_hand_region.py`、`dev/run_seam_probe.ps1`，以及独立于插件的只读参考实现 `dev/simulate_hand_rules2.py`：输出每只手的手掌、指链归属与指序，用于对照验证
 - `dev/run_all_checks.ps1` 增加接缝法探针一段，`dev/_probe_unified.py` 输出手掌来源
+- 新增 `dev/smoke_align_tails.py`：「尾部对齐子级头部」的冒烟测试，用自带合成骨架覆盖单子骨对齐、多子骨分歧跳过、二次执行幂等与调用后模式恢复
