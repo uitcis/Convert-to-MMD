@@ -2,7 +2,7 @@ bl_info = {
     "name": "Convert to MMD",
     "author": "UITCIS(空想幻灵)",
     # 与 CHANGELOG / Release Tag 的 1.x 版本号对齐（此前长期停留在 2,6）
-    "version": (1, 7, 0),
+    "version": (1, 8, 0),
     "blender": (4, 0, 0),  # 最低支持 Blender 4.0
     "location": "View3D > Sidebar",
     "description": "Plugin to automatically rename and complete missing bones for MMD format",
