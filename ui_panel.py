@@ -272,6 +272,8 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
             row.operator("object.auto_connect_parent_bones", text="自动连接父级骨骼", icon='BONE_DATA')
             row.operator("object.unlock_all_bones", text="解锁所有骨骼", icon='UNLOCKED')
             row = general_tools_box.row()
+            row.operator("object.align_bone_tails_to_children", text="尾部对齐子级头部", icon='SNAP_ON')
+            row = general_tools_box.row()
             row.operator("object.align_forearm_from_selection", text="对齐骨骼", icon='ARROW_LEFTRIGHT')
             row.operator("object.calculate_bone_rolls", text="设置骨骼扭转", icon='FILE_REFRESH')
             row = general_tools_box.row()

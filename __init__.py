@@ -49,6 +49,7 @@ from .tools import auto_connect_parent_bones_operator
 from .tools import utility_operators
 from .tools import arm_forearm_tool
 from .tools import adjust_bone_rolls_operator
+from .tools import align_bone_tails_operator
 
 
 # ============================================================
@@ -140,6 +141,7 @@ CLASSES = [
     utility_operators.OBJECT_OT_convert_bones_rotation_to_quaternion,
     arm_forearm_tool.OBJECT_OT_align_forearm_from_selection,
     adjust_bone_rolls_operator.OBJECT_OT_calculate_bone_rolls,
+    align_bone_tails_operator.OBJECT_OT_align_bone_tails_to_children,
 ]
 
 
