@@ -1,6 +1,86 @@
 import bpy
+import math
+
+from mathutils import Matrix, Vector
 
 from .. import bone_utils
+
+
+def _align_facing(obj, scene):
+    """把角色前方转到世界 -Y（Blender 正面，MMD 导出约定）。
+
+    前方由「左肩 − 右肩」×「身体上方向」得出；若脚尖方向与之相反，
+    说明左右字段可能填反，改用脚尖方向。返回旋转角度（度），
+    无法判断时返回 None。
+    """
+    db = obj.data.bones
+    left = getattr(scene, "left_upper_arm_bone", "")
+    right = getattr(scene, "right_upper_arm_bone", "")
+    if not (left and right and left in db and right in db):
+        return None
+
+    mw3 = obj.matrix_world.to_3x3()
+    neck = getattr(scene, "neck_bone", "")
+    upper = getattr(scene, "upper_body_bone", "")
+    if neck and upper and neck in db and upper in db:
+        up = mw3 @ (db[neck].head_local - db[upper].head_local)
+    else:
+        up = Vector((0.0, 0.0, 1.0))
+    if up.length < 1e-6:
+        up = Vector((0.0, 0.0, 1.0))
+    up.normalize()
+
+    lat = mw3 @ (db[left].head_local - db[right].head_local)
+    lat = lat - up * lat.dot(up)
+    if lat.length < 1e-6:
+        return None
+    fwd = lat.normalized().cross(up).normalized()
+
+    toe = getattr(scene, "left_toe_bone", "")
+    foot = getattr(scene, "left_foot_bone", "")
+    if toe and foot and toe in db and foot in db:
+        toe_dir = mw3 @ (db[toe].head_local - db[foot].head_local)
+        toe_dir = toe_dir - up * toe_dir.dot(up)
+        if toe_dir.length > 1e-6:
+            toe_dir.normalize()
+            if fwd.dot(toe_dir) < 0:
+                fwd = toe_dir
+
+    if fwd.xy.length < 1e-6:   # 人物躺倒，前方落在竖直轴上
+        return None
+
+    angle = math.atan2(-fwd.x, -fwd.y)
+    rot = Matrix.Rotation(angle, 4, 'Z')
+
+    # 骨架与所有绑定网格一起转；挂在骨架下的中间父级也纳入，
+    # 只对「父级不在集合内」的根对象应用，避免重复变换。
+    pool = {obj}
+    for mesh_obj in bpy.data.objects:
+        if mesh_obj.type != 'MESH':
+            continue
+        if not any(mod.type == 'ARMATURE' and mod.object == obj
+                   for mod in mesh_obj.modifiers):
+            continue
+        chain = []
+        item = mesh_obj
+        linked = False
+        while item is not None:
+            if item is obj:
+                linked = True
+                break
+            chain.append(item)
+            item = item.parent
+        if linked:
+            # 挂在骨架下的网格及其中间父级：只转最上层，子级跟随
+            pool.update(chain)
+        else:
+            # 没有父子关系、仅靠修改器绑定的网格：自己作为根一起转
+            pool.add(mesh_obj)
+    for item in pool:
+        if item.parent is None or item.parent not in pool:
+            item.matrix_world = rot @ item.matrix_world
+    bpy.context.view_layer.update()
+    return math.degrees(angle)
 
 
 class OBJECT_OT_correct_bones(bpy.types.Operator):
@@ -75,7 +155,17 @@ class OBJECT_OT_correct_bones(bpy.types.Operator):
         
         # 将骨架坐标归零
         obj.location = (0.0, 0.0, 0.0)
-        
+        context.view_layer.update()
+
+        # 归正朝向：把角色前方转到 Blender / MMD 约定的 -Y，只绕世界 Z 轴转。
+        # 前方 = 左肩上臂 head 差 × 身体上方向；左右字段不全时跳过并提示。
+        rotated_deg = _align_facing(obj, scene)
+        if rotated_deg is None:
+            self.report({'WARNING'},
+                        "左右上臂骨骼未设置，已跳过朝向归正（位置与动画仍已归正）")
+        elif abs(rotated_deg) > 0.5:
+            self.report({'INFO'}, f"已绕 Z 轴旋转 {rotated_deg:.1f}° 归正面朝向")
+
         # 清除所有骨骼的姿势变换（pose 数据属性，任意模式下均可重置，无需切换姿态模式）
         for pb in obj.pose.bones:
             if pb.rotation_mode == 'QUATERNION':

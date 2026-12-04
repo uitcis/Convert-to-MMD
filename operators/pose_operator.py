@@ -282,8 +282,23 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
             edit_bones = obj.data.bones
             converted_bones = []
 
-            # 上臂目标仰角（向下为负）
-            upper_arm_target = 36
+            # A-Pose 目标角（身体坐标系：向下、向前均为正）。
+            # 上臂 36° 下压 + 6° 前摆，让手臂离开身体正侧面；
+            # 小臂再向下 6°、向前 10°（肘角约 10°），避免 T-Pose 输入转换
+            # 后成为一根完全直伸、贴住身体侧面的手臂。
+            UPPER_ARM_DOWN = 36.0
+            UPPER_ARM_FORWARD = 6.0
+            LOWER_ARM_DOWN = 42.0
+            LOWER_ARM_FORWARD = 16.0
+
+            def _target_dir(side, down_deg, forward_deg):
+                """身体坐标系目标方向：以左右轴为基准，向前、向下偏转。"""
+                down = math.radians(down_deg)
+                forward = math.radians(forward_deg)
+                horizontal = math.cos(down)
+                return (body_left * (side * horizontal * math.cos(forward))
+                        + body_fwd * (horizontal * math.sin(forward))
+                        - body_up * math.sin(down)).normalized()
 
             def _elevation(vec):
                 """方向向量相对世界水平面的仰角（度），向上为正"""
@@ -299,14 +314,24 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                 forward = vec.dot(body_fwd)
                 return math.degrees(math.atan2(forward, lateral))
 
-            def _rotate_bone_to_target(bone_name, bone_type, target_angle):
-                """按身体坐标系把上臂转到目标仰角（绕肩关节，与骨骼roll无关）"""
+            def _rotate_bone_to_target(bone_name, bone_type, down_deg,
+                                       forward_deg, tip_name=""):
+                """按身体坐标系把骨骼转到目标方向（绕骨头，与骨骼 roll 无关）。
+
+                方向取「骨头 → 下一节关节头」的视觉连线：部分游戏骨架的
+                骨骼轴（head→tail）与肢体实际朝向不一致，按骨骼轴旋转会把
+                小臂转歪，因此优先用 tip_name 指向的下游关节。
+                """
                 bone = pose_bones[bone_name]
                 bone.rotation_mode = 'XYZ'
                 mw = obj.matrix_world.copy()
                 head_w = mw @ bone.head
-                tail_w = mw @ bone.tail
-                current_dir = (tail_w - head_w).normalized()
+                tip = pose_bones.get(tip_name) if tip_name else None
+
+                def _tip_world():
+                    return (mw @ tip.head) if tip else (mw @ bone.tail)
+
+                current_dir = (_tip_world() - head_w).normalized()
 
                 # 左右归属按身体坐标系判定，不再依赖世界 X 符号
                 lateral = current_dir.dot(body_left)
@@ -315,18 +340,16 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                 else:
                     side = 1.0 if "left" in bone_type else -1.0
 
-                rad = math.radians(target_angle)
-                target_dir = (body_left * (side * math.cos(rad))
-                              - body_up * math.sin(rad)).normalized()
+                target_dir = _target_dir(side, down_deg, forward_deg)
                 quat = current_dir.rotation_difference(target_dir)
 
-                # 绕肩关节（骨头）在世界空间旋转，再换算回姿态空间
+                # 绕骨头在世界空间旋转，再换算回姿态空间
                 pivot = (Matrix.Translation(head_w) @ quat.to_matrix().to_4x4()
                          @ Matrix.Translation(-head_w))
                 bone.matrix = mw.inverted() @ pivot @ mw @ bone.matrix
                 context.view_layer.update()
 
-                new_dir = ((mw @ bone.tail) - (mw @ bone.head)).normalized()
+                new_dir = (_tip_world() - head_w).normalized()
                 expect_lat = body_left * side
                 print(f"[A-Pose] {bone_name}: 世界仰角 {_elevation(current_dir):.2f}° -> "
                       f"{_elevation(new_dir):.2f}° | 身体仰角 {_body_elevation(current_dir):.2f}° -> "
@@ -335,20 +358,31 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                       f"前后偏移 {new_dir.dot(body_fwd):+.3f}")
                 converted_bones.append(bone_name)
 
-            # 处理上臂
+            # 处理手臂：先上臂、再小臂（小臂头位置依赖上臂已转好）。
+            # 方向参照下一节关节：上臂看肘、小臂看腕。
             skipped_sides = []
-            for bone_type, bone_name in arm_bones.items():
-                if "lower_arm" in bone_type:
-                    continue
-                if bone_name and bone_name in pose_bones and bone_name in edit_bones:
-                    _rotate_bone_to_target(bone_name, bone_type, upper_arm_target)
-                else:
-                    side_label = "左腕" if "left" in bone_type else "右腕"
-                    if not bone_name:
-                        skipped_sides.append(f"{side_label}（未设置）")
+            for stage, key, down, forward in (
+                    ("上臂", "upper_arm", UPPER_ARM_DOWN, UPPER_ARM_FORWARD),
+                    ("小臂", "lower_arm", LOWER_ARM_DOWN, LOWER_ARM_FORWARD)):
+                for bone_type, bone_name in arm_bones.items():
+                    if key not in bone_type:
+                        continue
+                    side = "left" if "left" in bone_type else "right"
+                    tip_name = (arm_bones.get(side + "_lower_arm", "")
+                                if key == "upper_arm"
+                                else getattr(scene, side + "_hand_bone", ""))
+                    if (bone_name and bone_name in pose_bones
+                            and bone_name in edit_bones):
+                        _rotate_bone_to_target(bone_name, bone_type,
+                                               down, forward, tip_name)
                     else:
-                        skipped_sides.append(
-                            f"{side_label}（骨骼 '{bone_name}' 在姿态模式下不可用）")
+                        side_label = ("左" if "left" in bone_type else "右") + stage
+                        if not bone_name:
+                            skipped_sides.append(f"{side_label}（未设置）")
+                        else:
+                            skipped_sides.append(
+                                f"{side_label}（骨骼 '{bone_name}' "
+                                f"在姿态模式下不可用）")
 
             if not converted_bones:
                 self.report({'WARNING'},
