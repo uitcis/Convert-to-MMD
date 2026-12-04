@@ -41,6 +41,7 @@ from .operators import add_leg_d_bones_operator
 from .operators import add_twist_bone_operator
 from .operators import add_shoulder_p_bones_operator
 from .operators import auto_mapping_operator
+from .operators import one_click_operator
 
 # 辅助工具操作符 (tools/)
 from .tools import export_bones_info_operator
@@ -128,6 +129,7 @@ CLASSES = [
     preset_operator.OBJECT_OT_clear_bone_selection,
     auto_mapping_operator.OBJECT_OT_auto_detect_bone_mapping,
     auto_mapping_operator.OBJECT_OT_view_auto_mapping_report,
+    one_click_operator.OBJECT_OT_convert_to_mmd_one_click,
     pose_operator.OBJECT_OT_convert_to_apose,
     ik_operator.OBJECT_OT_add_ik,
     collection_operator.OBJECT_OT_create_bone_group,
@@ -220,6 +222,20 @@ def register():
         min=-1,
     )
 
+    # 一键全流程的步骤开关
+    bpy.types.Scene.one_click_auto_map = bpy.props.BoolProperty(
+        name="先自动识别骨骼映射",
+        description="一键全流程开始时先跑「自动识别骨骼映射」；"
+                    "字段已手动填好或已识别过时可关掉",
+        default=True,
+    )
+    bpy.types.Scene.one_click_mmd_tools = bpy.props.BoolProperty(
+        name="包含 mmdtools 转换",
+        description="一键全流程末尾执行「5.使用mmdtools转换格式」；"
+                    "未安装 MMD Tools 时该步会失败并停在最后",
+        default=False,
+    )
+
 
 def unregister():
     encoding_patch.remove_encoding_patch()
@@ -242,7 +258,8 @@ def unregister():
     # 安全删除属性，忽略不存在的情况
     for attr_name in ["preset_enum", "my_enum", "auto_map_summary",
                       "auto_map_low_confidence", "auto_map_low_conf_fields",
-                      "auto_map_report_path", "auto_map_armature"]:
+                      "auto_map_report_path", "auto_map_armature",
+                      "one_click_auto_map", "one_click_mmd_tools"]:
         try:
             delattr(bpy.types.Scene, attr_name)
         except AttributeError:

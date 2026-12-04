@@ -99,6 +99,16 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
             row.operator("object.auto_detect_bone_mapping",
                          text="自动识别骨骼映射", icon='AUTO')
 
+            # 一键全流程：只按顺序调用下面各单步按钮，自身不改任何数据；
+            # 下面原有的各步按钮保持原样，需要单独执行时照旧点它们。
+            row = layout.row()
+            row.scale_y = 1.2
+            row.operator("object.convert_to_mmd_one_click",
+                         text="一键全流程", icon='PLAY')
+            opts = layout.row(align=True)
+            opts.prop(scene, "one_click_auto_map", text="先自动识别骨骼映射")
+            opts.prop(scene, "one_click_mmd_tools", text="含 mmdtools 转换")
+
             layout.separator()
 
             # 转换流程按钮区块：置于主界面最上方，便于快速访问
