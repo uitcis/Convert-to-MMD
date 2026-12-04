@@ -235,6 +235,13 @@ def register():
                     "未安装 MMD Tools 时该步会失败并停在最后",
         default=False,
     )
+    # 一键全流程期间暂存的合并备份名单（JSON）：整条流程成功后才清理，
+    # 中途失败时留着，用户还能退回合并前的次骨架。
+    bpy.types.Scene.one_click_pending_backups = bpy.props.StringProperty(
+        name="待清理的合并备份",
+        description="一键全流程运行期间暂存的合并备份名单（JSON），流程结束后清空",
+        default="",
+    )
 
 
 def unregister():
@@ -259,7 +266,8 @@ def unregister():
     for attr_name in ["preset_enum", "my_enum", "auto_map_summary",
                       "auto_map_low_confidence", "auto_map_low_conf_fields",
                       "auto_map_report_path", "auto_map_armature",
-                      "one_click_auto_map", "one_click_mmd_tools"]:
+                      "one_click_auto_map", "one_click_mmd_tools",
+                      "one_click_pending_backups"]:
         try:
             delattr(bpy.types.Scene, attr_name)
         except AttributeError:

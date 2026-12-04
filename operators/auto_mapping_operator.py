@@ -1,6 +1,7 @@
 """自动骨骼映射操作符：把求解结果写回现有预设字段。"""
 
 import datetime
+import json
 import os
 import tempfile
 
@@ -40,7 +41,8 @@ def _build_report(filled, low_conf, stats, armature_name):
         f"骨骼数量：{stats.get('bone_count', 0)} 根",
         f"填写结果：{stats.get('filled', 0)}/{len(FIELD_ORDER)} 字段，"
         f"平均置信度 {stats.get('average', 0.0):.2f}",
-        f"搜索节点：{stats.get('search_nodes', 0)}",
+        f"搜索节点：{stats.get('search_nodes', 0)}"
+        + ("（超出时间预算，返回当前最优）" if stats.get("search_timeout") else ""),
     ]
     lines += format_report_lines(stats.get("merge"))
     lines += [
@@ -99,6 +101,13 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
     )
     bl_options = {'REGISTER', 'UNDO'}
 
+    keep_backups: bpy.props.BoolProperty(
+        name="保留合并备份",
+        description=("合并定稿后先不删中间备份，把备份名单记在场景里，"
+                     "由调用方（一键全流程）在整条流程成功后再清理"),
+        default=False,
+    )
+
     def execute(self, context):
         armature = bone_utils.resolve_armature(context)
         if not armature:
@@ -138,10 +147,25 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
                             + "、".join(merge_report["duplicate_names"][:5]))
             if not merge_report.get("mesh_binding_ok"):
                 self.report({'WARNING'}, "合并后有网格未正确绑定到主骨架，请检查")
-            # 合并已定稿：中间用于退回次骨架的备份不再保留
-            removed = discard_backups(merge_report)
-            if removed:
-                self.report({'INFO'}, f"已清理合并备份 {removed} 个")
+            if self.keep_backups:
+                # 一键全流程里先留着：后面任何一步失败，场景都还能退回
+                # 合并前的次骨架，而不是停在「已合并、无备份」的半转换态。
+                pending = {
+                    "backup_objects": list(
+                        merge_report.get("backup_objects") or []),
+                    "backup_collection": merge_report.get("backup_collection"),
+                }
+                scene.one_click_pending_backups = json.dumps(
+                    pending, ensure_ascii=False)
+                if pending["backup_objects"]:
+                    self.report({'INFO'},
+                                f"已保留合并备份 {len(pending['backup_objects'])} 个"
+                                "（一键全流程成功后再清理）")
+            else:
+                # 合并已定稿：中间用于退回次骨架的备份不再保留
+                removed = discard_backups(merge_report)
+                if removed:
+                    self.report({'INFO'}, f"已清理合并备份 {removed} 个")
         stats["merge"] = merge_report
 
         for field, candidate in filled.items():

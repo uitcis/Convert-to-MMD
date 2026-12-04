@@ -1,5 +1,6 @@
 import bpy
 import math
+import numpy as np
 from mathutils import Matrix
 from .. import bone_utils
 from ..bone_utils import apply_armature_transforms
@@ -117,7 +118,7 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
         # 不再复制/应用修改器，也不再删除重建形态键。
         saved_sk_values = {}     # 网格名 -> {形态键名: value}
         saved_mod_flags = {}     # 网格名 -> {修改器名: show_viewport}
-        baked_coords = {}        # 网格名 -> [局部坐标, ...]
+        baked_coords = {}        # 网格名 -> float32 扁平坐标数组（x,y,z 连续）
 
         def _restore_bake_states():
             """恢复烘顶点前临时关闭的形态键 value / 修改器开关（幂等）。"""
@@ -169,7 +170,18 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                 ev = mesh_obj.evaluated_get(dg)
                 em = ev.to_mesh()   # 返回对象局部坐标，无需矩阵换算
                 try:
-                    baked_coords[mesh_obj.name] = [tuple(v.co) for v in em.vertices]
+                    count = len(em.vertices)
+                    if count != len(mesh_obj.data.vertices):
+                        # 拓扑变了（未关闭的修改器增删了顶点）：写回会错位，
+                        # 宁可跳过这张网格，也不要把错位的坐标灌进 Basis。
+                        self.report(
+                            {'WARNING'},
+                            f"{mesh_obj.name} 求值后顶点数 {count} 与原始 "
+                            f"{len(mesh_obj.data.vertices)} 不一致，已跳过烘顶点")
+                        continue
+                    buf = np.empty(count * 3, dtype=np.float32)
+                    em.vertices.foreach_get("co", buf)
+                    baked_coords[mesh_obj.name] = buf
                 finally:
                     ev.to_mesh_clear()
 
@@ -177,16 +189,13 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
 
             for mesh_obj in meshes_with_armature:
                 coords = baked_coords.get(mesh_obj.name)
-                if not coords:
+                if coords is None or not coords.size:
                     continue
                 sk = mesh_obj.data.shape_keys
                 if sk:
-                    basis = sk.key_blocks[0]
-                    for i, co in enumerate(coords):
-                        basis.data[i].co = co
+                    sk.key_blocks[0].data.foreach_set("co", coords)
                 else:
-                    for i, co in enumerate(coords):
-                        mesh_obj.data.vertices[i].co = co
+                    mesh_obj.data.vertices.foreach_set("co", coords)
                 mesh_obj.data.update()
 
         meshes_with_armature = []

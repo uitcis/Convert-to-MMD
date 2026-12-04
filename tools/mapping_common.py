@@ -73,6 +73,11 @@ MAX_CANDIDATES = 6
 
 MAX_SEARCH_NODES = 200000
 
+# 回溯的墙钟时间预算（秒）。节点上限挡不住「每个节点都很贵」的畸形骨架：
+# 大量同分候选 + 大量镜像约束时，20 万节点能跑满几十秒，UI 全程冻结且没有
+# 进度。超预算时返回当前最优，并在 ctx["search_timeout"] 记一笔。
+MAX_SEARCH_SECONDS = 8.0
+
 FILL_BONUS = 0.18          # 回溯目标：鼓励填满字段（原 0.15）
 
 

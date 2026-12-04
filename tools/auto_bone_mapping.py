@@ -7,6 +7,8 @@
 import re
 
 import bpy
+import numpy as np
+from mathutils import Vector
 
 from . import mapping_core as core
 from . import mapping_detect as detect
@@ -110,185 +112,292 @@ def _point_segment_distance(point, head, tail, length):
     return (ex * ex + ey * ey + ez * ez) ** 0.5
 
 
-def _collect_skin_seams(armature, features):
-    """统计每根骨的影响顶点、两骨接缝，以及每根骨独占皮肤的中心。
+def _mat4_np(matrix):
+    """mathutils 4x4 矩阵 -> numpy 数组（批量变换顶点用）。"""
+    return np.array([[matrix[row][col] for col in range(4)]
+                     for row in range(4)], dtype=np.float64)
 
-    接缝 = 同一顶点上两根骨的权重都超过 SEAM_WEIGHT，是「这两根骨在同
-    一块皮肤上相邻」的直接证据。手掌靠它认出来：掌骨与每根指骨的第 1
-    节之间必然有接缝，前臂、腕、头饰都没有这种一对多的接缝。
-    anchor 以网格为参照：每个顶点只归给权重最大的那根骨，这块独占
-    皮肤的中心就是该骨在网格上的实际位置，骨骼去匹配它。
+
+def _transform(coords, mat4):
+    """对 N×3 顶点数组做一次 4x4 仿射变换。"""
+    return coords @ mat4[:3, :3].T + mat4[:3, 3]
+
+
+def _flat_vertex_groups(mesh):
+    """把网格的顶点组摊平成 (顶点索引, 组索引, 权重) 三个平行数组。
+
+    这趟 Python 循环是唯一避不开的 bpy 访问；数学运算全部交给 numpy，
+    不再每个顶点做一次 mathutils 矩阵乘法与向量累加。
     """
+    vertex_ids = []
+    group_ids = []
+    weights = []
+    for index, vertex in enumerate(mesh.vertices):
+        for element in vertex.groups:
+            vertex_ids.append(index)
+            group_ids.append(element.group)
+            weights.append(element.weight)
+    return (np.asarray(vertex_ids, dtype=np.int64),
+            np.asarray(group_ids, dtype=np.int64),
+            np.asarray(weights, dtype=np.float64))
+
+
+def _unbound_skin_meshes(features):
+    """骨架没有绑定网格时的退路：找不绑任何骨架、但顶点组撞上骨名的网格。
+
+    必须排除绑到**别的**骨架上的网格——它们的顶点组名常与当前骨架同名
+    （同一角色拆出的服装/备份骨架）。一旦算进来，这套骨架会拿到别人的
+    接缝、锚点与包围盒，手指与手掌推断就建立在错误数据上。
+    """
+    meshes = []
+    for obj in bpy.data.objects:
+        if obj.type != "MESH":
+            continue
+        if not any(group.name in features for group in obj.vertex_groups):
+            continue
+        if obj.parent is not None and obj.parent.type == "ARMATURE":
+            continue
+        if any(mod.type == "ARMATURE" and mod.object is not None
+               for mod in obj.modifiers):
+            continue
+        meshes.append(obj)
+    return meshes
+
+
+def _collect_skin_data(armature, features, z_min, span, up_axis):
+    """一趟遍历同时算出权重统计、蒙皮接缝与包络半径。
+
+    三项统计原本各扫一遍全部顶点、每遍重算一次 matrix @ vertex.co，实测
+    build_features 的耗时基本等于这三趟之和。合成一趟后：坐标用
+    foreach_get 读出、numpy 一次变换出骨架局部与世界两份数组，权重质心、
+    高度直方图、接缝计数、包围盒、点到骨段距离全部用 numpy 累加。
+
+    返回 (vcount, adj, anchor, bounds)，供 detect.set_skin_seams 登记。
+    """
+    names = list(features)
+    bone_count = len(names)
+    if not bone_count:
+        return {}, {}, {}, {}
+    name_index = {name: i for i, name in enumerate(names)}
+
+    bound = _bound_meshes(armature)
+    seam_meshes = bound or _unbound_skin_meshes(features)
+    bound_names = {obj.name for obj in bound}
+
     try:
         inv = armature.matrix_world.inverted()
     except (ValueError, RuntimeError):
         inv = None
-    meshes = _bound_meshes(armature)
-    if not meshes:
-        meshes = [obj for obj in bpy.data.objects
-                  if obj.type == "MESH"
-                  and any(group.name in features
-                          for group in obj.vertex_groups)]
-    vcount = {}
+    world_np = _mat4_np(armature.matrix_world)
+    inv_np = _mat4_np(inv) if inv is not None else None
+
+    # 包络必须在世界空间算：网格与骨架可能不同缩放，父级/修改器还带
+    # parent inverse，两边都过各自 matrix_world 才是屏幕上看到的粗细。
+    heads_local = np.array([features[name].head[:] for name in names],
+                           dtype=np.float64)
+    tails_local = np.array([features[name].tail[:] for name in names],
+                           dtype=np.float64)
+    head_w = _transform(heads_local, world_np)
+    tail_w = _transform(tails_local, world_np)
+    segment = tail_w - head_w
+    length_w = np.sqrt((segment * segment).sum(axis=1))
+    # 「上」的方向由 up_axis 决定（横躺模型不是世界 Z），并跟着骨架旋转
+    # 转到世界空间；骨架未旋转时与直接取该轴分量完全等价。
+    up_local = np.zeros(3, dtype=np.float64)
+    up_local[up_axis] = 1.0
+    up_world = world_np[:3, :3] @ up_local
+    up_norm = float(np.linalg.norm(up_world))
+    if up_norm > 1e-12:
+        up_world = up_world / up_norm
+    else:
+        up_world = up_local
+    projected = head_w @ up_world
+    envelope_span = float(projected.max() - projected.min())
+    do_envelope = envelope_span > 1e-9
+
+    weight_sum = np.zeros(bone_count, dtype=np.float64)
+    centroid_sum = np.zeros((bone_count, 3), dtype=np.float64)
+    hist_sum = np.zeros(bone_count * WEIGHT_HIST_BINS, dtype=np.float64)
+    far_sum = np.zeros(bone_count, dtype=np.float64)
+    radius_sum = np.zeros(bone_count, dtype=np.float64)
+    radius_weight = np.zeros(bone_count, dtype=np.float64)
+
+    vcount_arr = np.zeros(bone_count, dtype=np.int64)
+    bounds_lo = np.full(bone_count * 3, np.inf, dtype=np.float64)
+    bounds_hi = np.full(bone_count * 3, -np.inf, dtype=np.float64)
+    owned_sum = np.zeros((bone_count, 3), dtype=np.float64)
+    owned_count = np.zeros(bone_count, dtype=np.int64)
     adj = {}
-    owned_sum = {}
-    owned_count = {}
-    bounds = {}
-    for mesh_obj in meshes:
-        group_to_bone = {group.index: group.name
-                         for group in mesh_obj.vertex_groups
-                         if group.name in features}
-        if not group_to_bone:
+
+    for mesh_obj in seam_meshes:
+        mesh = mesh_obj.data
+        vertex_count = len(mesh.vertices)
+        group_count = len(mesh_obj.vertex_groups)
+        if not vertex_count or not group_count:
             continue
-        try:
-            matrix = ((inv @ mesh_obj.matrix_world) if inv is not None
-                      else mesh_obj.matrix_world)
-        except (ValueError, RuntimeError):
-            matrix = mesh_obj.matrix_world
-        for vertex in mesh_obj.data.vertices:
-            pairs = [(group_to_bone[element.group], element.weight)
-                     for element in vertex.groups
-                     if element.group in group_to_bone
-                     and element.weight > detect.SEAM_WEIGHT]
-            if not pairs:
-                continue
-            co = matrix @ vertex.co
-            names = [name for name, _weight in pairs]
-            for name in names:
-                vcount[name] = vcount.get(name, 0) + 1
-                box = bounds.get(name)
-                if box is None:
-                    bounds[name] = [co[0], co[1], co[2],
-                                    co[0], co[1], co[2]]
-                else:
-                    if co[0] < box[0]:
-                        box[0] = co[0]
-                    if co[1] < box[1]:
-                        box[1] = co[1]
-                    if co[2] < box[2]:
-                        box[2] = co[2]
-                    if co[0] > box[3]:
-                        box[3] = co[0]
-                    if co[1] > box[4]:
-                        box[4] = co[1]
-                    if co[2] > box[5]:
-                        box[5] = co[2]
-            for i in range(len(names)):
-                for j in range(i + 1, len(names)):
-                    key = ((names[i], names[j]) if names[i] <= names[j]
-                           else (names[j], names[i]))
-                    adj[key] = adj.get(key, 0) + 1
-            top = max(pairs, key=lambda pair: pair[1])[0]
-            total = owned_sum.get(top)
-            if total is None:
-                owned_sum[top] = [co[0], co[1], co[2]]
-            else:
-                total[0] += co[0]
-                total[1] += co[1]
-                total[2] += co[2]
-            owned_count[top] = owned_count.get(top, 0) + 1
-    anchor = {}
-    for name, count in owned_count.items():
-        total = owned_sum[name]
-        anchor[name] = (total[0] / count, total[1] / count, total[2] / count)
-    return vcount, adj, anchor, bounds
-
-
-def _collect_weight_stats(armature, features, z_min, span, up_axis):
-    """按顶点组权重统计每根骨骼的权重和、权重质心与影响高度直方图。
-
-    直方图把（骨架局部空间的）归一化高度划成 WEIGHT_HIST_BINS 个等宽桶，
-    桶内累加顶点权重；越出 0~1 的权重记入 weight_far，供权重门槛判断
-    「数据是否可信」。
-    """
-    try:
-        inv = armature.matrix_world.inverted()
-    except (ValueError, RuntimeError):
-        inv = None
-    for mesh_obj in _bound_meshes(armature):
-        group_to_bone = {}
+        lookup = np.full(group_count, -1, dtype=np.int64)
         for idx, group in enumerate(mesh_obj.vertex_groups):
-            if group.name in features:
-                group_to_bone[idx] = group.name
-        if not group_to_bone:
+            bone = name_index.get(group.name)
+            if bone is not None:
+                lookup[idx] = bone
+        if not (lookup >= 0).any():
             continue
-        try:
-            matrix = (inv @ mesh_obj.matrix_world) if inv is not None else mesh_obj.matrix_world
-        except (ValueError, RuntimeError):
-            matrix = mesh_obj.matrix_world
-        for vertex in mesh_obj.data.vertices:
-            if not vertex.groups:
-                continue
-            co = matrix @ vertex.co
-            if span > 0:
-                z_norm = (co[up_axis] - z_min) / span
-                bin_index = int(z_norm * WEIGHT_HIST_BINS)
-            else:
-                bin_index = -1
-            in_range = 0 <= bin_index < WEIGHT_HIST_BINS
-            for element in vertex.groups:
-                bone_name = group_to_bone.get(element.group)
-                if not bone_name or element.weight <= 1e-4:
-                    continue
-                feature = features[bone_name]
-                feature.weight_sum += element.weight
-                if feature.weight_centroid is None:
-                    feature.weight_centroid = co.copy()
-                else:
-                    feature.weight_centroid += co
-                if in_range:
-                    feature.weight_hist[bin_index] += element.weight
-                else:
-                    feature.weight_far += element.weight
 
-
-def _collect_envelope(armature, features):
-    """蒙皮包络半径：受骨影响的顶点到骨段线的平均距离，按身高归一。
-
-    必须在**世界空间**里算：网格与骨架可能不同缩放（ElfGirl 骨架对象
-    0.01、网格 0.01，但骨数据与顶点数据差 100 倍），父级/修改器还带
-    parent inverse。只要两边都过各自 matrix_world，量出来的就是屏幕上
-    看到的真实粗细。
-    """
-    meshes = [obj for obj in _bound_meshes(armature) if obj.vertex_groups]
-    if not meshes:
-        return
-    world = armature.matrix_world
-    heads, tails, lens = {}, {}, {}
-    for name, feature in features.items():
-        a = world @ feature.head
-        b = world @ feature.tail
-        heads[name] = a
-        tails[name] = b
-        lens[name] = (b - a).length
-    up_values = [heads[name][2] for name in heads]
-    span = max(up_values) - min(up_values)
-    if span <= 1e-9:
-        return
-    for mesh_obj in meshes:
-        group_to_bone = {idx: group.name
-                         for idx, group in enumerate(mesh_obj.vertex_groups)
-                         if group.name in features}
-        if not group_to_bone:
+        vertex_ids, group_ids, weights = _flat_vertex_groups(mesh)
+        if not vertex_ids.size:
             continue
-        matrix = mesh_obj.matrix_world
-        for vertex in mesh_obj.data.vertices:
-            if not vertex.groups:
-                continue
-            # 世界坐标：一次变换供其所有影响骨复用
-            co = matrix @ vertex.co
-            for element in vertex.groups:
-                bone_name = group_to_bone.get(element.group)
-                if not bone_name or element.weight <= 1e-4:
-                    continue
-                feature = features[bone_name]
-                distance = _point_segment_distance(
-                    co, heads[bone_name], tails[bone_name], lens[bone_name])
-                feature.radius_sum += distance * element.weight
-                feature.radius_weight += element.weight
-    for feature in features.values():
-        if feature.radius_weight > 1e-9:
-            feature.radius_sum /= span
+        bones = lookup[np.clip(group_ids, 0, group_count - 1)]
+        known = (bones >= 0) & (group_ids < group_count)
+
+        coords = np.empty(vertex_count * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", coords)
+        coords = coords.reshape(-1, 3).astype(np.float64)
+        coords_world = _transform(coords, _mat4_np(mesh_obj.matrix_world))
+        coords_local = (_transform(coords_world, inv_np)
+                        if inv_np is not None else coords_world)
+
+        # ---- 蒙皮接缝 ----
+        seam_mask = known & (weights > detect.SEAM_WEIGHT)
+        if seam_mask.any():
+            sb = bones[seam_mask]
+            sv = vertex_ids[seam_mask]
+            sw = weights[seam_mask]
+            vcount_arr += np.bincount(sb, minlength=bone_count)
+            pts = coords_local[sv]
+            # 包围盒：按骨排序后分段取 min/max
+            order_b = np.argsort(sb, kind="stable")
+            sb_sorted = sb[order_b]
+            pts_sorted = pts[order_b]
+            starts = np.concatenate(
+                ([0], np.flatnonzero(np.diff(sb_sorted)) + 1))
+            lo = np.minimum.reduceat(pts_sorted, starts, axis=0)
+            hi = np.maximum.reduceat(pts_sorted, starts, axis=0)
+            bone_ids = sb_sorted[starts]
+            for axis in range(3):
+                slot = bone_ids * 3 + axis
+                bounds_lo[slot] = np.minimum(bounds_lo[slot], lo[:, axis])
+                bounds_hi[slot] = np.maximum(bounds_hi[slot], hi[:, axis])
+            # 接缝计数：同一顶点上的骨两两配对
+            order_v = np.argsort(sv, kind="stable")
+            sv_sorted = sv[order_v]
+            sb_by_vertex = sb[order_v]
+            _uniq, start_idx, counts = np.unique(
+                sv_sorted, return_index=True, return_counts=True)
+            for k in np.flatnonzero(counts >= 2):
+                begin = int(start_idx[k])
+                group_bones = sb_by_vertex[begin:begin + int(counts[k])]
+                for i in range(len(group_bones)):
+                    first = names[group_bones[i]]
+                    for j in range(i + 1, len(group_bones)):
+                        second = names[group_bones[j]]
+                        key = ((first, second) if first <= second
+                               else (second, first))
+                        adj[key] = adj.get(key, 0) + 1
+            # 独占皮肤中心：每个顶点只归给权重最大的那根骨（同权取靠前者）
+            vmax = np.zeros(vertex_count, dtype=np.float64)
+            np.maximum.at(vmax, sv, sw)
+            top_hits = np.flatnonzero(sw >= vmax[sv])
+            top_v, first_pos = np.unique(sv[top_hits], return_index=True)
+            top_b = sb[top_hits[first_pos]]
+            top_pts = coords_local[top_v]
+            owned_count += np.bincount(top_b, minlength=bone_count)
+            for axis in range(3):
+                owned_sum[:, axis] += np.bincount(
+                    top_b, weights=top_pts[:, axis], minlength=bone_count)
+
+        # ---- 权重统计 / 包络：只认真正绑定到本骨架的网格 ----
+        if mesh_obj.name not in bound_names:
+            continue
+        weight_mask = known & (weights > 1e-4)
+        if not weight_mask.any():
+            continue
+        wb = bones[weight_mask]
+        wv = vertex_ids[weight_mask]
+        ww = weights[weight_mask]
+        weight_sum += np.bincount(wb, weights=ww, minlength=bone_count)
+        local_pts = coords_local[wv]
+        # 注意：这里刻意保持旧语义——每个「顶点×影响骨」元素累加一次坐标
+        # （未加权），之后却除以加权 weight_sum。真正的加权质心应为
+        # Σ(w·co)/Σw；旧值在多影响顶点上会膨胀到网格包围盒之外，只在
+        # 没有接缝锚点时作兜底（mapping_detect._mesh_anchor）。本次重构
+        # 不改这个口径，改动前先保证等价。
+        for axis in range(3):
+            centroid_sum[:, axis] += np.bincount(
+                wb, weights=local_pts[:, axis], minlength=bone_count)
+        if span > 0:
+            # floor 而非 int()：int() 向零截断，略低于骨架最低点的顶点会被
+            # 记进第 0 桶而不是 weight_far，脚底/裙摆下沿正好落在这个区间。
+            bin_per_vertex = np.floor(
+                (coords_local[:, up_axis] - z_min) / span
+                * WEIGHT_HIST_BINS).astype(np.int64)
+        else:
+            bin_per_vertex = np.full(vertex_count, -1, dtype=np.int64)
+        bins = bin_per_vertex[wv]
+        in_range = (bins >= 0) & (bins < WEIGHT_HIST_BINS)
+        if in_range.any():
+            hist_sum += np.bincount(
+                wb[in_range] * WEIGHT_HIST_BINS + bins[in_range],
+                weights=ww[in_range],
+                minlength=bone_count * WEIGHT_HIST_BINS)
+        if (~in_range).any():
+            far_sum += np.bincount(wb[~in_range], weights=ww[~in_range],
+                                   minlength=bone_count)
+
+        if do_envelope:
+            world_pts = coords_world[wv]
+            origin = head_w[wb]
+            delta = segment[wb]
+            seg_len = length_w[wb]
+            rel = world_pts - origin
+            valid = seg_len > 1e-12
+            t = np.zeros_like(seg_len)
+            np.divide((rel * delta).sum(axis=1), seg_len * seg_len,
+                      out=t, where=valid)
+            np.clip(t, 0.0, 1.0, out=t)
+            offset = rel - t[:, None] * delta
+            distance = np.sqrt((offset * offset).sum(axis=1))
+            if not valid.all():
+                distance[~valid] = np.sqrt(
+                    (rel[~valid] * rel[~valid]).sum(axis=1))
+            radius_sum += np.bincount(wb, weights=distance * ww,
+                                      minlength=bone_count)
+            radius_weight += np.bincount(wb, weights=ww,
+                                         minlength=bone_count)
+
+    for i, name in enumerate(names):
+        feature = features[name]
+        if weight_sum[i] > 0.0:
+            feature.weight_sum += float(weight_sum[i])
+            feature.weight_centroid = Vector(centroid_sum[i].tolist())
+            row = hist_sum[i * WEIGHT_HIST_BINS:(i + 1) * WEIGHT_HIST_BINS]
+            target = feature.weight_hist
+            for k in range(WEIGHT_HIST_BINS):
+                target[k] += float(row[k])
+            feature.weight_far += float(far_sum[i])
+        if radius_weight[i] > 1e-9:
+            feature.radius_sum += float(radius_sum[i])
+            feature.radius_weight += float(radius_weight[i])
+    # 包络半径按身高归一（与原实现一致：只在有数据时归一）
+    if do_envelope:
+        for feature in features.values():
+            if feature.radius_weight > 1e-9:
+                feature.radius_sum /= envelope_span
+
+    vcount = {}
+    bounds = {}
+    anchor = {}
+    for i, name in enumerate(names):
+        if vcount_arr[i] > 0:
+            vcount[name] = int(vcount_arr[i])
+            base = i * 3
+            bounds[name] = [float(bounds_lo[base + axis]) for axis in range(3)]
+            bounds[name] += [float(bounds_hi[base + axis])
+                             for axis in range(3)]
+        if owned_count[i] > 0:
+            count = int(owned_count[i])
+            anchor[name] = tuple(float(owned_sum[i, axis]) / count
+                                 for axis in range(3))
+    return vcount, adj, anchor, bounds
 
 
 class _HeadOnly:
@@ -530,14 +639,14 @@ def build_features(armature):
         features[bone.name] = BoneFeature(
             bone, depth_map[bone.name], max_depth, z_min, span, up_axis)
 
-    _collect_weight_stats(armature, features, z_min, span, up_axis)
-    # 蒙皮接缝：手指推断的主证据。没绑网格时清空，让推断退回纯几何判据。
-    vcount, adj, anchor, bounds = _collect_skin_seams(armature, features)
+    # 权重统计、蒙皮接缝、包络半径合成一趟顶点遍历（见 _collect_skin_data）。
+    # 蒙皮接缝是手指推断的主证据；没绑网格时清空，让推断退回纯几何判据。
+    vcount, adj, anchor, bounds = _collect_skin_data(
+        armature, features, z_min, span, up_axis)
     if vcount:
         detect.set_skin_seams(features, vcount, adj, anchor, bounds)
     else:
         detect.clear_skin_seams()
-    _collect_envelope(armature, features)
     for feature in features.values():
         if feature.weight_centroid is not None and feature.weight_sum > 0:
             feature.weight_centroid = feature.weight_centroid / feature.weight_sum

@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import time
 import traceback
 from collections import defaultdict
 from difflib import SequenceMatcher
@@ -18,6 +19,7 @@ try:
     FILL_BONUS,
     MAX_CANDIDATES,
     MAX_SEARCH_NODES,
+    MAX_SEARCH_SECONDS,
     MIN_CANDIDATE_SCORE,
     MIRROR_TOLERANCE,
     NO_AUTO_MATCH_FIELDS,
@@ -49,6 +51,7 @@ except ImportError:  # 独立导入（sys.path 含 tools/）
     FILL_BONUS,
     MAX_CANDIDATES,
     MAX_SEARCH_NODES,
+    MAX_SEARCH_SECONDS,
     MIN_CANDIDATE_SCORE,
     MIRROR_TOLERANCE,
     NO_AUTO_MATCH_FIELDS,
@@ -352,11 +355,22 @@ def _solve_backtrack(candidates, field_order, features, ctx):
     best_value = tier_vector(greedy)
     best_assignment = dict(greedy)
     nodes = [0]
+    deadline = time.perf_counter() + MAX_SEARCH_SECONDS
+    stopped = [False]
 
     def dfs(index, assignments, used, total):
         nonlocal best_value, best_assignment
+        if stopped[0]:
+            return
         nodes[0] += 1
         if nodes[0] > MAX_SEARCH_NODES:
+            stopped[0] = True
+            return
+        # 时间预算：每 1024 个节点看一眼表，超时就带着当前最优收手。
+        if not nodes[0] & 1023 and time.perf_counter() > deadline:
+            stopped[0] = True
+            if isinstance(ctx, dict):
+                ctx["search_timeout"] = True
             return
         # 字典序上界剪枝：先逐项相加（每项都是该梯队可达上界），
         # 再按 (梯队1, 梯队2, 梯队3, 梯队4) 比较。任何完成情况都逐项
@@ -1635,6 +1649,7 @@ def _build_stats(features, filled, low_conf, nodes, ctx):
         "average": (sum(c["score"] for c in solid) / len(solid)
                     if solid else 0.0),
         "search_nodes": nodes,
+        "search_timeout": bool(ctx.get("search_timeout")),
         "skeleton_kind": ctx.get("skeleton_kind", SKELETON_HUMANOID),
         "skeleton_detail": ctx.get("skeleton_detail", ""),
         "posture": ctx.get("posture", POSTURE_UNKNOWN),
