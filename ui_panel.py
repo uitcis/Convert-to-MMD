@@ -88,6 +88,19 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
         row.prop(scene, "my_enum", expand=True)
         if scene.my_enum == 'option1':
 
+            # 预设与自动识别：置于面板最上方，先定映射再走流程
+            row = layout.row(align=True)
+            row.prop(scene, "preset_enum", text="")
+            row.operator("object.import_preset", text="导入预设")
+            row.operator("object.export_preset", text="导出预设")
+            row.operator("object.clear_bone_selection", text="", icon='X')
+
+            row = layout.row(align=True)
+            row.operator("object.auto_detect_bone_mapping",
+                         text="自动识别骨骼映射", icon='AUTO')
+
+            layout.separator()
+
             # 转换流程按钮区块：置于主界面最上方，便于快速访问
             row = layout.row()
             row.operator("object.convert_to_apose", text="转换为A-Pose")
@@ -107,16 +120,8 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
 
             layout.separator()
 
+            # 自动映射依据报告入口
             row = layout.row(align=True)
-            row.prop(scene, "preset_enum", text="")
-            row.operator("object.import_preset", text="导入预设")
-            row.operator("object.export_preset", text="导出预设")
-            row.operator("object.clear_bone_selection", text="", icon='X')
-
-            # 自动识别骨骼映射：结果直接写入下方字段
-            row = layout.row(align=True)
-            row.operator("object.auto_detect_bone_mapping",
-                         text="自动识别骨骼映射", icon='AUTO')
             row.operator("object.view_auto_mapping_report",
                          text="查看依据", icon='TEXT')
 
@@ -124,17 +129,18 @@ class OBJECT_PT_skeleton_hierarchy(bpy.types.Panel):
             if scene.auto_map_summary:
                 box = layout.box()
                 box.label(text=scene.auto_map_summary, icon='INFO')
-                low_conf_lines = [line for line in
-                                  scene.auto_map_low_confidence.splitlines() if line]
-                if low_conf_lines:
+                if len(scene.auto_map_low_conf_items):
                     col = box.column(align=True)
-                    col.scale_y = 0.75
-                    col.alert = True
-                    col.label(text="以下字段置信度不足，已填入，请核对：")
-                    for line in low_conf_lines[:6]:
-                        col.label(text=line)
-                    if len(low_conf_lines) > 6:
-                        col.label(text=f"……等 {len(low_conf_lines)} 项，详见「查看依据」")
+                    col.label(text="以下字段置信度不足，已填入，请核对：",
+                              icon='ERROR')
+                    col.template_list(
+                        "OBJECT_UL_auto_map_low_conf", "",
+                        scene, "auto_map_low_conf_items",
+                        scene, "auto_map_low_conf_index",
+                        rows=6,
+                    )
+                    col.operator("object.locate_low_conf_bone",
+                                 text="定位到该骨", icon='ZOOM_SELECTED')
 
 
             main_col = layout.column(align=True)

@@ -22,6 +22,11 @@ from . import encoding_patch
 
 # UI 面板
 from .ui_panel import OBJECT_PT_skeleton_hierarchy
+from .ui_low_conf import (
+    AutoMapLowConfItem,
+    OBJECT_OT_locate_low_conf_bone,
+    OBJECT_UL_auto_map_low_conf,
+)
 
 # 核心操作符 (operators/)
 from .operators.load_preset_operator import OBJECT_OT_load_preset
@@ -103,6 +108,10 @@ class OBJECT_OT_cleanup_backups(bpy.types.Operator):
 CLASSES = [
     # UI 面板
     OBJECT_PT_skeleton_hierarchy,
+    # 低置信度列表
+    AutoMapLowConfItem,
+    OBJECT_UL_auto_map_low_conf,
+    OBJECT_OT_locate_low_conf_bone,
     # 预设加载（原在 ui_panel.py 中）
     OBJECT_OT_load_preset,
     # 骨骼备份清理
@@ -199,10 +208,29 @@ def register():
         description="最近一次自动映射所依据的骨架名，用于提示字段与当前骨架是否一致",
         default="",
     )
+    bpy.types.Scene.auto_map_low_conf_items = bpy.props.CollectionProperty(
+        type=AutoMapLowConfItem,
+        name="低置信度列表",
+        description="置信度不足的字段，供面板滚动列表显示与定位",
+    )
+    bpy.types.Scene.auto_map_low_conf_index = bpy.props.IntProperty(
+        name="低置信度选中项",
+        description="低置信度列表当前选中行",
+        default=-1,
+        min=-1,
+    )
 
 
 def unregister():
     encoding_patch.remove_encoding_patch()
+
+    # 集合属性依赖 AutoMapLowConfItem，必须先于类注销删除
+    for attr_name in ("auto_map_low_conf_items", "auto_map_low_conf_index"):
+        try:
+            delattr(bpy.types.Scene, attr_name)
+        except AttributeError:
+            pass
+
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
 

@@ -7,6 +7,7 @@ import tempfile
 import bpy
 
 from .. import bone_utils
+from .. import ui_low_conf
 from ..tools.armature_merge import (
     discard_backups, format_report_lines, merge_all_then_decide,
     merge_for_mapping,
@@ -110,6 +111,8 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         for field in FIELD_ORDER:
             if hasattr(scene, field):
                 setattr(scene, field, "")
+        scene.auto_map_low_conf_items.clear()
+        scene.auto_map_low_conf_index = -1
 
         # 预设可能在上次运行后被导入/修改，名称库必须重建
         invalidate_preset_cache()
@@ -164,6 +167,12 @@ class OBJECT_OT_auto_detect_bone_mapping(bpy.types.Operator):
         scene.auto_map_low_confidence = "\n".join(low_conf_lines)
         scene.auto_map_low_conf_fields = ",".join(
             field for field, _score, _reason in low_conf)
+        ui_low_conf.refresh_low_conf_items(scene, [
+            (field_label(field),
+             (filled.get(field) or {}).get("bone", ""),
+             score, reason)
+            for field, score, reason in low_conf
+        ])
 
         # 写临时报告，路径保存到场景属性
         path = _report_path(armature.name)
