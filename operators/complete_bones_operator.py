@@ -2,6 +2,10 @@ import bpy
 import math
 from mathutils import Vector
 from .. import bone_utils
+from ..tools.finger_tips import (
+    FINGER_TIP_BONES, apply_finger_tip, collect_finger_tips,
+    finger_tip_from_entries,
+)
 from ..tools.mapping_core import FIELD_LABELS
 
 
@@ -38,6 +42,25 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
                     next_bone = edit_bones[chain[i + 1]]
                     # 将当前骨骼的尾部设置为下一个骨骼的头部
                     current_bone.tail = next_bone.head
+
+    def align_finger_tips(self, edit_bones, obj):
+        """把手指末端骨的尾部指向蒙皮网格的指尖，返回实际改动数。"""
+        names = [name for name in FINGER_TIP_BONES if name in edit_bones]
+        if not names:
+            return 0
+        tips = collect_finger_tips(obj, set(names))
+        if not any(tips.get(name) for name in names):
+            self.report({'WARNING'},
+                        "未找到手指末端骨的蒙皮权重（顶点组名与骨骼名不一致），"
+                        "已跳过指尖对齐")
+            return 0
+        moved = 0
+        for name in names:
+            bone = edit_bones[name]
+            tip = finger_tip_from_entries(tips.get(name, []), bone.head)
+            if apply_finger_tip(bone, tip):
+                moved += 1
+        return moved
 
     def execute(self, context):
         """执行补全缺失骨骼操作
@@ -422,6 +445,11 @@ class OBJECT_OT_complete_missing_bones(bpy.types.Operator):
 
         # 连接手指骨骼的头尾
         self.connect_finger_bones(edit_bones)
+
+        # 末端手指没有下一节，尾部按蒙皮指尖定位（在连接之后，head 已确定）
+        tip_count = self.align_finger_tips(edit_bones, obj)
+        if tip_count:
+            self.report({'INFO'}, f"已将 {tip_count} 根手指末端骨指向指尖")
 
         # 调用新规则设置骨骼扭转（几何/按名，复刻 Shift+N 全局 ±Z/±Y）
         # 放在连接手指之后，使手指 roll 基于连接后的真实头尾方向计算
