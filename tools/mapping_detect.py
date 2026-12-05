@@ -259,12 +259,16 @@ def _ordered_spine(features, up_axis, side_axis=0):
     return best_path
 
 
-def detect_side_axis(features, up_axis=None):
-    """用五线结构（脊柱分出两臂/两腿）推断左右轴。
+def detect_side_axis(features, up_axis=None, span=None):
+    """用网格接缝双手掌 → 五线结构 → 命名配对 推断左右轴。
 
-    配对优先来自结构解析：哪个轴能把骨架分成「脊柱 + 两臂 + 两腿」，
-    且左右链一一配对最多，哪个就是侧轴——不依赖命名。解析不出四肢
-    （骨数很少、纯单侧道具）时才回退到命名配对的实际坐标差。
+    第一优先级是网格接缝认出的两只手掌连线（不预设左右、不依赖命名或
+    拓扑猜测）。MMD 模型实测：五线结构会把头发/装饰链当成手臂，在 X
+    与 Y 上打出同样的 2 分，再按配对数量决胜时误判成 Y；而两掌坐标差
+    在正确轴上 0.78~0.99、其余轴恒为 0，判据干净得多。
+
+    接缝认不出两只手（无蒙皮 / 缺手 / 单手）才退回五线结构；再不行用
+    命名配对坐标差；最后用骨骼分布跨度。
 
     回退分支保留两条老约束：
     ① 侧轴不与高度轴争：配对证据足够时不排除任何轴——左右骨一定在
@@ -273,6 +277,17 @@ def detect_side_axis(features, up_axis=None):
 
     up_axis 只在回退分支用于排除同轴；优先判 side 的调用方可不传。
     """
+    # 第一优先级：网格接缝双手掌。span 没传时按骨 head 分布粗算。
+    if features and up_axis is not None:
+        if span is None:
+            values = [f.head[up_axis] for f in features.values()]
+            span = max(values) - min(values) if values else 0.0
+        if span > 0:
+            palm_axis, _palms = detect_side_axis_by_palms(
+                features, span, up_axis)
+            if palm_axis is not None:
+                return palm_axis
+
     # 五线结构优先：能把骨架解析成「脊柱 + 两臂 + 两腿」、且左右链
     # 配对最多的轴就是侧轴。命名配对只在结构退化（骨数太少、没有四肢）
     # 时兜底。
@@ -709,7 +724,10 @@ def _find_hip_by_feet(features, up_axis, low, height, side_axis):
     def _lca(a, b):
         ancestors = set()
         name = a
-        while name is not None:
+        # 防环：损坏的 FBX/GLTF 导入可能产生 parent 指向自身的骨，
+        # Blender 自身允许这种结构。没有 seen 保护时这里会死循环，
+        # 让整个映射界面无响应。
+        while name is not None and name not in ancestors:
             ancestors.add(name)
             node = features.get(name)
             name = node.parent if node is not None else None
@@ -723,7 +741,31 @@ def _find_hip_by_feet(features, up_axis, low, height, side_axis):
     # 套骨架的真脚趾，按「侧向最小/最大」硬挑会把它们配成一对，汇合点落到
     # 最外层 dummy（0.00H）。改成枚举所有脚对，取「汇合点在髋高度段内、且
     # 侧向分得最开」的那一对。
+    #
+    # 「侧向分得最开」单独用会选错：长发/马尾垂到脚底高度时也落进最低带，
+    # 而发梢离中轴比真脚更远——实测 Bip001 骨架的 `Bone_hairBack2_C_05`
+    # 与左脚趾的间距（0.237 身高）大于真左右脚趾（0.072），于是发梢被当成
+    # 「右脚」。汇合点恰好也是骨盆（头发挂在脊柱下、脊柱挂骨盆），髋没判错，
+    # 但「右腿根」取成了脊柱：191 根上半身骨全进腿域，躯干域只剩 23 根，
+    # 三根真脊柱骨被挤出躯干域 → 上半身候选池只剩骨盆一根 → 核心骨净空。
+    #
+    # 故再加一条**左右腿必须分居中轴两侧**的解剖约束：两条腿从髋向左右
+    # 分开是所有人的骨架事实，与命名、风格无关。腿根在中轴上（脊柱、头发
+    # 这类中线分支）或两腿根同侧（都是左/都是右）都不可能是「一对腿」。
+    midline = detect_midline(features, side_axis, up_axis)
+
+    def _branch_root(foot, hip_name):
+        name = foot
+        while name is not None:
+            node = features.get(name)
+            parent = node.parent if node is not None else None
+            if parent == hip_name:
+                return name
+            name = parent
+        return None
+
     best = None
+    fallback = None
     for i in range(len(feet)):
         for j in range(i + 1, len(feet)):
             left, right = feet[i], feet[j]
@@ -737,8 +779,27 @@ def _find_hip_by_feet(features, up_axis, low, height, side_axis):
             pct = (features[hip].head[up_axis] - low) / height
             if pct < POSTURE_HIP_MIN_PCT or pct > POSTURE_HIP_MAX_PCT:
                 continue
-            if best is None or separation > best[0]:
-                best = (separation, hip, left, right)
+            pair = (separation, hip, left, right)
+            # 两腿根必须不同且分居中轴两侧；离中轴的余量取 0.5% 身高，
+            # 避免把贴在中轴上的中线骨（脊柱、头发根）算成某一侧。
+            root_l, root_r = _branch_root(left, hip), _branch_root(right, hip)
+            straddle = False
+            if (root_l is not None and root_r is not None
+                    and root_l != root_r):
+                off_l = features[root_l].head[side_axis] - midline
+                off_r = features[root_r].head[side_axis] - midline
+                straddle = ((off_l > 0) != (off_r > 0)
+                            and abs(off_l) > height * 0.005
+                            and abs(off_r) > height * 0.005)
+            if straddle:
+                if best is None or separation > best[0]:
+                    best = pair
+            elif fallback is None or separation > fallback[0]:
+                # 没有任何脚对满足「分居两侧」时退回旧行为：宁可放过不可
+                # 错杀，交给上层既有的宽松约束分支。
+                fallback = pair
+    if best is None:
+        best = fallback
     if best is None:
         return None, []
     _, hip, left, right = best
@@ -1788,6 +1849,16 @@ def _chain_head_dir(features, chain):
 SEAM_WEIGHT = 0.01        # 同一顶点上两骨权重都超过它才算接缝
 SEAM_MIN_VERTS = 50       # 候选手掌至少要有这么多受影响顶点（指骨量级）
 SEAM_COVER_MIN = 4        # 手掌至少要接上这么多条指链（本侧不足时按链数降）
+# 手掌的高度约束（`_palm_by_seam` 与 `detect_side_axis_by_palms` 共用）：
+# 足部骨（趾 0.01~0.02、跖骨 0.02~0.05、踝 0.04~0.06）同样挂着多条细链，
+# 接缝覆盖数与手掌打平，蒙皮顶点更多时还会靠接缝总数反超
+# （DAZ Genesis 8 实测 lToe 2827 > lHand 1166）。
+# 0.10 = 脚踝以上：排除全部足部骨，同时保住长臂垂爪角色
+# （大龙手爪 0.135、Leviathan 右手 0.122）。取 0.30 会误杀这两类真手掌。
+# z_pct 是骨架自身身高比例，与模型尺寸无关。
+PALM_Z_MIN = 0.10
+PALM_Z_MAX = 0.90
+PALM_Z_PAIR_TOL = 0.15
 THUMB_OUTLIER_MIN = 0.05  # 拇指方向离群度下限
 THUMB_OUTLIER_RATIO = 1.8 # 拇指离群度至少是次大者的这么多倍
 
@@ -1963,6 +2034,11 @@ def _palm_by_seam(features, span, side_axis, sign, chains, vcount, adj):
             continue
         if abs(feature.head[side_axis]) < FIVE_LINE_MIN_BRANCH * span:
             continue
+        # 手在躯干中部：脚趾、跖骨同样挂着五条细链，接缝覆盖数与手掌打平，
+        # 蒙皮顶点更多时还会靠接缝总数反超（DAZ Genesis 8 实测 lToe 2827
+        # > lHand 1166）。单靠高度就能把脚部候选全部排除。
+        if feature.z_pct < PALM_Z_MIN:
+            continue
         if feature.parent in spine:
             continue
         hit = [head for head in heads if _seam_count(adj, name, head) > 0]
@@ -2123,6 +2199,91 @@ def _infer_hands_by_seam(features, span, side_axis):
             result[bone_name] = role
             sides[bone_name] = side
     return result, sides, domains
+
+
+def detect_side_axis_by_palms(features, span, up_axis=None):
+    """不预设左右，用网格接缝认出的两只手掌定横轴。
+
+    接缝认手掌的核心是「接缝覆盖数」（哪根骨与多条指链的首节在网格上
+    相邻），这一步与左右无关。原实现里 side_axis 只用于半轴过滤和离
+    中轴距离——那是「分左右」才需要的。这里把那些约束去掉，一次枚举
+    全骨架的带蒙皮指链，贪心挑覆盖最高的两处、且链首不重叠（保证是
+    两只手而不是同一只手的两遍），两掌 head 差即横轴。
+
+    这样 side_axis 不再依赖自身：调用方拿到横轴后再走正常的接缝手指
+    推断，解开「手指定轴需要 side_axis、side_axis 又想用手掌」的循环。
+
+    认不出两只手（缺手骨架 / 无蒙皮 / 只有一只手）时返回 None，调用方
+    退回原有的五线结构判据，不会更差。
+    """
+    tables = _seam_tables(features)
+    if tables is None or span <= 0:
+        return None, None
+    vcount, adj = tables
+    max_len = FINGER_LEN_RATIO * span
+    raw = [chain for chain in _enumerate_chains(features, max_len)
+           if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2]
+    chains = _drop_suffix(raw)
+    if len(chains) < 2:
+        return None, None
+
+    heads = {chain[0] for chain in chains}
+    max_depth = max((f.depth for f in features.values()), default=0)
+    spine = detect_spine_chain(features)
+    if max((features[n].z_pct for n in spine), default=0.0) < 0.8:
+        spine = set()
+    rows = []
+    for name, feature in features.items():
+        if vcount.get(name, 0) < SEAM_MIN_VERTS:
+            continue
+        if max_depth > 0 and feature.depth < max_depth * 0.30:
+            continue
+        if feature.parent in spine:
+            continue
+        hit = [head for head in heads if _seam_count(adj, name, head) > 0]
+        if not hit:
+            continue
+        total = sum(_seam_count(adj, name, head) for head in hit)
+        rows.append((len(hit), total, name, sorted(hit)))
+    rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
+    need = min(SEAM_COVER_MIN, len(chains))
+
+    # 取两掌：链首不重叠（避免同一只手的两遍覆盖被当成左右两手），
+    # 且两掌高度要相容。手在躯干中部、左右基本等高；脚趾贴地、头顶
+    # 装饰在顶部，这些也会被接缝认成「多条细链汇入的骨」，必须用高度
+    # 排除。实测：真手掌配对 z_pct 差 <0.05，误认的 头/手 差 0.18、
+    # 脚趾对 z_pct=0.02——两条约束分别挡住这两类误认。
+    rows = [row for row in rows if row[0] >= need]
+    chosen = None
+    for i, first in enumerate(rows):
+        z1 = features[first[2]].z_pct
+        if z1 < PALM_Z_MIN or z1 > PALM_Z_MAX:
+            continue
+        for second in rows[i + 1:]:
+            z2 = features[second[2]].z_pct
+            if z2 < PALM_Z_MIN or z2 > PALM_Z_MAX:
+                continue
+            if abs(z1 - z2) > PALM_Z_PAIR_TOL:
+                continue
+            if not (set(first[3]) & set(second[3])):
+                # 两掌不该共用同一条指链
+                chosen = (first, second)
+                break
+        if chosen:
+            break
+    if chosen is None:
+        return None, None
+    a = features[chosen[0][2]].head
+    b = features[chosen[1][2]].head
+    candidates = [i for i in range(3) if i != up_axis]
+    if not candidates:
+        return None, None
+    diff = [abs(a[i] - b[i]) for i in range(3)]
+    axis = max(candidates, key=lambda i: diff[i])
+    # 两掌必须在该轴明显分开，否则不是可靠证据（例如双手交叠的模型）。
+    if diff[axis] < 0.05 * span:
+        return None, None
+    return axis, (chosen[0][2], chosen[1][2])
 
 
 def _palms_by_seam(features, span, side_axis, tables):

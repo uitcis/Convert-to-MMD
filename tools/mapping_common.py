@@ -580,8 +580,13 @@ STRONG_ALIAS_TOKENS = {
     # 2026-12-01 加 pelvis/hips：下半身就是骨盆，正牌骨（G Pelvis）必须
     # 拿得到精确档，否则会被骨盆的缩放子骨 GD Pelvis Scl 抢走。
     "lower_body_bone": ("lowerbody", "pelvis", "hips"),
-    "left_shoulder_bone": ("shoulder",),
-    "right_shoulder_bone": ("shoulder",),
+    # clavicle 是锁骨的标准解剖名，与 shoulder 是同一个字段的两种写法。
+    # 原先只认 shoulder：DNF 的 G Clavicle L（零权重）拿不到强别名，
+    # 零权重豁免随之失效，被同父的 GD Clavicle Scl L（有权重）顶替，
+    # 进而使肩→上臂的父子链断裂。ALIAS_TOKENS 里早就有 clavicle，
+    # 这里补上强别名档，与 lower_body/hip 补 pelvis 是同一类修正。
+    "left_shoulder_bone": ("shoulder", "clavicle"),
+    "right_shoulder_bone": ("shoulder", "clavicle"),
     "left_upper_arm_bone": ("upperarm",),
     "right_upper_arm_bone": ("upperarm",),
     "left_lower_arm_bone": ("forearm", "lowerarm"),
@@ -634,6 +639,26 @@ FIELD_CHAIN_NEIGHBORS = {
     "neck_bone": ("torso", "head"),
     "head_bone": ("neck", None),
 }
+
+
+# 下肢字段（腿 + 脚 + 脚趾）。它们的骨在解剖上挂在骨盆/下半身一侧，
+# 绝不可能出现在头颈链或上肢链之下。用于 chain_ok 的腿脚否决。
+LEG_FIELDS = frozenset(
+    f"{side}_{stem}_bone"
+    for side in ("left", "right")
+    for stem in ("thigh", "calf", "foot", "toe")
+)
+
+# 腿脚骨的禁区锚点：这些字段的骨（及其全部后代）里不可能有腿或脚。
+# 头颈（首/頭）与上肢（肩/上臂/小臂/手）之下只可能有头、头发、手臂、
+# 袖子、挂件。手指字段不必单列——手指必然挂在手之下，已被手覆盖。
+UPPER_ANCHOR_FIELDS = (
+    "neck_bone", "head_bone",
+    "left_shoulder_bone", "right_shoulder_bone",
+    "left_upper_arm_bone", "right_upper_arm_bone",
+    "left_lower_arm_bone", "right_lower_arm_bone",
+    "left_hand_bone", "right_hand_bone",
+)
 
 
 # 多个「非左右」字段共用的英文词：只给这里指定的主字段精确档，其余走 0.25。

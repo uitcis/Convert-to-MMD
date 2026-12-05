@@ -113,16 +113,11 @@ if multi_blend:
         return [c.name for c in bpy.data.collections
                 if c.name.startswith(BACKUP_COLLECTION_PREFIX)]
 
-    def make_meshes_single_user():
-        """多用户网格会让 transform_apply 直接报错（既有局限），
-        测试成功路径前先把网格数据拆成单用户。"""
-        for obj in bpy.data.objects:
-            if obj.type == 'MESH' and obj.data.users > 1:
-                obj.data = obj.data.copy()
+    # 不再预先拆分多用户网格：apply_armature_transforms 内部会处理，
+    # 这里要保持原始工程状态，才能真正覆盖 TESTMIKU1 那类失败案例。
 
     # D：整条流程成功 → 备份清掉、暂存名单清空
     bpy.ops.wm.open_mainfile(filepath=multi_blend)
-    make_meshes_single_user()
     arm = active_armature()
     scene = bpy.context.scene
     if arm is not None:

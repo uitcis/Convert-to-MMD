@@ -1223,7 +1223,9 @@ def _spine_ancestor_conflict(feature, features, spine_chain=None):
     Spine 0.750），没有这条约束时上半身会被顶上去一节。
     """
     parent = feature.parent
-    while parent:
+    seen = set()  # 防 parent 自环：损坏的导入骨架可能带环，不能死循环
+    while parent and parent not in seen:
+        seen.add(parent)
         ancestor = features.get(parent)
         if ancestor is None:
             break

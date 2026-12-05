@@ -17,6 +17,8 @@ try:
     CONFIDENCE_THRESHOLD,
     DERIVED_THRESHOLD,
     FILL_BONUS,
+    LEG_FIELDS,
+    UPPER_ANCHOR_FIELDS,
     MAX_CANDIDATES,
     MAX_SEARCH_NODES,
     MAX_SEARCH_SECONDS,
@@ -49,6 +51,8 @@ except ImportError:  # 独立导入（sys.path 含 tools/）
     CONFIDENCE_THRESHOLD,
     DERIVED_THRESHOLD,
     FILL_BONUS,
+    LEG_FIELDS,
+    UPPER_ANCHOR_FIELDS,
     MAX_CANDIDATES,
     MAX_SEARCH_NODES,
     MAX_SEARCH_SECONDS,
@@ -131,15 +135,49 @@ except ImportError:  # 独立导入（sys.path 含 tools/）
 
 # ---------------------------------------------------------------- 约束
 
+# 头颈 + 上肢锚点字段集合，供 chain_ok 的腿脚否决 O(1) 判断。
+_UPPER_ANCHOR_FIELD_SET = frozenset(UPPER_ANCHOR_FIELDS)
+
 def _is_ancestor(features, ancestor_name, descendant_name):
     if ancestor_name == descendant_name:
         return True
     current = features[descendant_name].parent
-    while current:
+    seen = set()  # 防 parent 自环，避免回溯阶段死循环
+    while current and current not in seen:
         if current == ancestor_name:
             return True
+        seen.add(current)
         current = features[current].parent if current in features else None
     return False
+
+
+
+# 每套骨架的「祖先集合」缓存：id(features) -> (features, {骨名: 祖先 frozenset})。
+# 留着 features 本身的引用，骨架字典被回收后 id 不会被复用，缓存不会串。
+# 一次求解里 chain_ok 要问几十万次「这根骨的祖先里有没有某根骨」，
+# 每次现走父链是 O(深度)；缓存后是 O(1) 查表。
+_ANCESTOR_CACHE = {}
+
+
+def _ancestor_set(features, name):
+    key = id(features)
+    entry = _ANCESTOR_CACHE.get(key)
+    if entry is None or entry[0] is not features:
+        _ANCESTOR_CACHE.clear()
+        entry = (features, {})
+        _ANCESTOR_CACHE[key] = entry
+    cache = entry[1]
+    hit = cache.get(name)
+    if hit is None:
+        result = set()
+        seen = set()
+        current = features[name].parent if name in features else None
+        while current and current not in seen:
+            result.add(current)
+            seen.add(current)
+            current = features[current].parent if current in features else None
+        hit = cache[name] = frozenset(result)
+    return hit
 
 
 
@@ -193,9 +231,67 @@ def chain_ok(field, bone, assignments, features, ctx=None):
             # field 是子：bone 必须挂在 other 之下
             if not _is_ancestor(features, other_bone, bone):
                 return False
+    # センター 不能是 上半身 及其后代的子级。原先只在 _demote_center 里
+    # 后处理否决，求解器不知道这条约束——实测 RE2_Claire 为了给
+    # groove 腾出 hip（0.49+0.5=0.99 > 0.9）而把 center 让给头发骨
+    # `Center hair1`，随后被后处理否决 → center 空；groove 的 0.5 又低于
+    # 置信度阈值 → 也空，两头落空。前置到搜索阶段后求解器直接选 hip。
+    # 约束是相对的（依赖 上半身 选了哪根骨），故两个方向都要查：
+    # 谁先赋值谁负责检查对方。
+    if field == "center_bone":
+        upper = assignments.get("upper_body_bone")
+        if upper is not None and _is_ancestor(features, upper["bone"], bone):
+            return False
+    elif field == "upper_body_bone":
+        center = assignments.get("center_bone")
+        if center is not None and _is_ancestor(features, bone, center["bone"]):
+            return False
+    # 腿/脚骨不能挂在头颈链或上肢链之下：首/頭/肩/上臂/小臂/手 的后代里
+    # 只可能有头、头发、手臂、袖子、挂件——绝不可能是腿或脚。这是纯解剖
+    # 事实（与命名、骨架风格、姿态都无关），任意深度都拦得住。
+    #
+    # 为什么锚点是「头颈 + 上肢」而不是「上半身」本身：3ds Max Biped
+    # （实测 WhiteSnow / Sera）把大腿直接挂在 `Bip001-Spine` 上，Rigify
+    # metarig（实测 Sena）把大腿直接挂在根骨 `spine` 上——这两种主流骨架里
+    # 「上半身」映射到的正是那根同时也是腿根的骨，拿它当锚点会把真腿全部
+    # 否决。而 mixamorig 的 `Hips` 在拓扑上与它们完全同构（既挂腿又挂脊柱），
+    # 纯拓扑无法区分「骨盆被误当上半身」与「腿根本来就挂在脊柱骨上」，
+    # 故这条只锚定不可能有歧义的头颈与上肢。
+    if field in LEG_FIELDS:
+        ancestors = _ancestor_set(features, bone)
+        for anchor in UPPER_ANCHOR_FIELDS:
+            entry = assignments.get(anchor)
+            if entry is not None and entry["bone"] in ancestors:
+                return False
+    elif field in _UPPER_ANCHOR_FIELD_SET:
+        for leg_field in LEG_FIELDS:
+            entry = assignments.get(leg_field)
+            if entry is not None and _is_ancestor(features, bone, entry["bone"]):
+                return False
     if ctx is not None and not height_order_ok(field, bone, assignments,
                                               features, ctx):
         return False
+    # 左右成对字段的高度必须基本一致：同一解剖部位左右两侧的骨 head 高度
+    # 差超过 SIDE_HEIGHT_TOLERANCE（5% 身高）说明有一侧拿到了别的骨
+    # （ElfGirl 实测右眼比左眼低 0.277 身高）。原先只在 `_enforce_side_height`
+    # 里后处理弃掉分低的一侧，求解器不知道这条约束——于是先选错、再被弃，
+    # 字段永久留空（被弃字段进 reported，`_fill_remaining` 跳过它）。
+    # 全量实测人形骨架 45 条触发、**被补回 0 条**；而同样性质、已前置的
+    # `mirror_error` 触发数是 0，证明前置能根治这类反复。
+    #
+    # 与后处理的差别：后处理是「两侧都填了才比较、弃掉分低的一侧」，
+    # 前置是「否决当前这一侧的候选」——求解器会改选满足对称的骨，
+    # 而不是先选错再被清掉。
+    if (ctx is not None and field in _SIDE_PAIR_INDEX):
+        other_field = _SIDE_PAIR_INDEX[field]
+        entry = assignments.get(other_field)
+        if entry is not None:
+            here = features.get(bone)
+            other = features.get(entry["bone"])
+            if here is not None and other is not None:
+                if (abs(here.head[ctx["up_axis"]] - other.head[ctx["up_axis"]])
+                        > SIDE_HEIGHT_TOLERANCE):
+                    return False
     return True
 
 
@@ -673,8 +769,30 @@ def _post_complete(assignments, candidates, field_order, features, ctx):
             if index >= len(ordered_chain):
                 break
             bone_name = ordered_chain[index]
-            if field in assignments or bone_name in used:
+            if field in assignments:
                 continue
+            if bone_name in used:
+                # 低置信控制骨（センター / グルーブ / 操作中心）占着主链骨时
+                # 必须让位：它们随后会被 _blank_low_conf_controls 丢弃，骨空
+                # 出来却没人补——推导只跑一次，错过就永久留空。
+                # 实测 Tifa_metarig：groove 0.5 占 Spine_02 → 上半身2 空，
+                # groove 自己也因置信度不足被丢弃，两头落空。
+                # 主链推导的依据是「骨在颈→上半身的父链上」，比控制骨的
+                # 分数证据更硬，故主链优先。
+                owner = next(
+                    (f for f in _CONTROL_BONE_FIELDS
+                     if (assignments.get(f) or {}).get("bone") == bone_name),
+                    None)
+                if owner is None:
+                    continue
+                entry = assignments[owner]
+                if entry.get("score", 0.0) >= CONFIDENCE_THRESHOLD:
+                    continue
+                assignments.pop(owner, None)
+                used.discard(bone_name)
+                # 记下让位，由 solve 末尾补进低置信列表，避免字段静默变空。
+                ctx.setdefault("_yielded_controls", []).append(
+                    (owner, entry.get("score", 0.0)))
             candidate = score_candidate(field, features[bone_name], features, ctx)
             if candidate is None:
                 continue
@@ -771,9 +889,15 @@ def _blank_low_conf_controls(filled, low_conf):
 
 
 def _demote_center(assignments, features, ctx):
-    """センター 的落点修正：骨盆骨归下半身，且不能落在上半身之上。
+    """センター 的落点修正：骨盆骨归下半身，且不能是上半身及其后代的子级。
 
-    MMD 的 センター 是躯干控制器的根，解剖上在骨盆、是 上半身 的祖先。
+    MMD 中心次级骨骼不能是上半身及其后代的子级——它位于骨骼链的起始处，
+    解剖上在骨盆、是 上半身 的祖先。因此它可以是上半身的祖先
+    （hip → … → chestLower 合法），但绝不能挂在 上半身 或 上半身 的任何后代
+    之下，哪怕隔了很多层（DAZ 的 `Center hair1` 挂在
+    head → neckUpper → neckLower → chestUpper → chestLower 之下，
+    z_pct 0.965，是头顶头发骨）也不行。
+    判定用 `_is_ancestor` 走完整条父链，任意深度都拦得住。
     实测两套骨架的争抢结果相反——Mixamo 下半身=Hips、センター 空，
     TestMiku センター=Hips、下半身 空。这里显式固定「下半身优先」，
     控制器让位后留空并提示，由用户手填。
@@ -795,9 +919,11 @@ def _demote_center(assignments, features, ctx):
             assignments.pop("center_bone", None)
             return ("center_bone", "让位给下半身（骨盆骨归下半身）")
     upper = assignments.get("upper_body_bone")
+    # upper 是 center 的祖先 ⇔ center 挂在 upper 之下（任意深度）→ 不合格。
     if upper is not None and _is_ancestor(features, upper["bone"], bone):
         assignments.pop("center_bone", None)
-        return ("center_bone", "落点在上半身之上，不适合作为センター")
+        return ("center_bone",
+                "MMD 中心次级骨骼不能是上半身及其后代的子级")
     return None
 
 
@@ -900,7 +1026,13 @@ def _repair_upper_arm_chain(assignments, features, ctx):
         if moved is not None:
             assignments[shoulder_field] = moved
         else:
-            assignments.pop(shoulder_field, None)
+            # 父骨够不上「锁骨」时不能清空肩字段：兜底会把同侧辅助骨
+            # （如 DEF-ShoulderSub_Helper.L）填进来，它恰好是上臂骨的
+            # 子骨，结果肩→上臂父子关系整个反掉（Tifa 实测双侧链断）。
+            # 宁可撤销这次上臂派生、保留原本正确的肩骨，让上臂留空：
+            # 派生是「补缺」性质的修复，不该以破坏已有正确字段为代价。
+            assignments.pop(upper_field, None)
+            continue
     return changed
 
 
@@ -932,6 +1064,14 @@ SIDE_PAIRS = tuple(
                  "toe_bone", "eye_bone", "chest_bone")
 )
 SIDE_HEIGHT_TOLERANCE = 0.05
+
+# 字段 -> 对侧字段，供 `chain_ok` 前置校验左右高度一致性时 O(1) 查表。
+# `chain_ok` 在模块顶部定义、这里后置定义常量没问题：模块级常量在函数
+# **调用时**才解析，只要求解开始前赋值完成即可。
+_SIDE_PAIR_INDEX = {}
+for _left_field, _right_field in SIDE_PAIRS:
+    _SIDE_PAIR_INDEX[_left_field] = _right_field
+    _SIDE_PAIR_INDEX[_right_field] = _left_field
 
 _MIRROR_TOKENS = (("left", "right"), ("_l_", "_r_"), ("_l", "_r"),
                   ("l_", "r_"), ("左", "右"), ("l.", "r."))
@@ -1161,6 +1301,11 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
     _enforce_unique_bones(filled, low_conf)
     # 控制骨（センター / グルーブ / 操作中心）低置信留空，其余字段仍标红保留。
     _blank_low_conf_controls(filled, low_conf)
+    # 主链推导时让位的控制骨：补记原因，避免字段静默变空。
+    for owner, score in ctx.pop("_yielded_controls", ()):
+        low_conf[:] = [item for item in low_conf if item[0] != owner]
+        low_conf.append((owner, score,
+                         "置信度不足，让位给上半身主链推导"))
     result_stats = _build_stats(features, filled, low_conf, nodes, ctx)
     return filled, low_conf, result_stats
 

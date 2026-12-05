@@ -1,7 +1,7 @@
 import bpy
 import math
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 from .. import bone_utils
 from ..bone_utils import apply_armature_transforms
 from ..tools import apose_validate
@@ -52,25 +52,49 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
         def _build_body_frame():
             """返回 (up, left, 左右轴来源, 失败原因)。
 
-            up 由上半身→首的 head 连线得出；左右轴只用左/右上臂骨的 head 差值。
-            left 为 None 表示左右轴无法确定。
+            up 优先由上半身→首的 head 连线得出；这两项缺一、指向的骨不存在
+            或位置重合时，改由「左右上臂给出的横轴 + 成对骨中点」几何推断
+            （apose_validate.infer_up_axis），上半身/首不再是硬必需。
+            左右轴只用左/右上臂骨的 head 差值；left 为 None 表示无法确定。
             """
             data_bones = obj.data.bones
             mw3 = obj.matrix_world.to_3x3()
-            up_raw = (data_bones[body_names["首"]].head_local -
-                      data_bones[body_names["上半身"]].head_local)
-            if up_raw.length < 1e-6:
-                return up_raw, None, None, "上半身与首位置重合"
-            up = (mw3 @ up_raw).normalized()
 
             la = getattr(scene, "left_upper_arm_bone", "")
             ra = getattr(scene, "right_upper_arm_bone", "")
             if la and ra and la in data_bones and ra in data_bones:
-                left = mw3 @ (data_bones[la].head_local -
-                              data_bones[ra].head_local)
+                left_raw = data_bones[la].head_local - data_bones[ra].head_local
+
+                # up 优先字段；不可用时按横轴 + 成对骨中点几何推断。
+                up = None
+                up_source = None
+                ub_name = body_names["上半身"]
+                nk_name = body_names["首"]
+                if (ub_name and nk_name and ub_name in data_bones
+                        and nk_name in data_bones):
+                    raw = (data_bones[nk_name].head_local -
+                           data_bones[ub_name].head_local)
+                    if raw.length >= 1e-6:
+                        up = (mw3 @ raw).normalized()
+                        up_source = f"上半身({ub_name})→首({nk_name})"
+                if up is None:
+                    heads = {b.name: tuple(b.head_local) for b in data_bones}
+                    parents = {b.name: (b.parent.name if b.parent else None)
+                               for b in data_bones}
+                    geo_up, geo_reason = apose_validate.infer_up_axis(
+                        heads, parents, la, ra)
+                    if geo_up is not None:
+                        up = (mw3 @ Vector(geo_up)).normalized()
+                        up_source = f"几何推断（{geo_reason}）"
+                    else:
+                        return (Vector((0, 0, 0)), None, None,
+                                f"无法推断身体上下方向：{geo_reason}")
+
+                left = mw3 @ left_raw
                 left = left - up * left.dot(up)
                 if left.length > 1e-6:
-                    return up, left.normalized(), f"上臂骨 head({la}/{ra})", None
+                    return up, left.normalized(), (
+                        f"上臂骨 head({la}/{ra})，up 取自 {up_source}"), None
                 reason = (f"左腕('{la}') 与右腕('{ra}') 的 head 位置重合，"
                           f"或两点连线与身体上下轴平行")
             else:
@@ -86,14 +110,15 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                 elif ra not in data_bones:
                     bad.append(f"右腕（骨骼 '{ra}' 不存在）")
                 reason = "、".join(bad) if bad else "左右上臂骨不可用"
-            return up, None, None, reason
+            return up if up is not None else Vector((0, 0, 0)), None, None, reason
 
         body_up, body_left, left_source, frame_error = _build_body_frame()
         if body_up.length < 1e-6:
             self.report({'WARNING'},
-                        f"无法确定身体上下方向：上半身('{body_names['上半身']}') 与 "
-                        f"首('{body_names['首']}') 的 head 位置重合或过于接近，"
-                        f"请确认这两个字段指向的是不同的躯干骨骼")
+                        "无法确定身体上下方向：" + (frame_error or
+                        "上半身与首的 head 位置重合，且骨架几何推断失败") +
+                        "。可检查上半身/首是否指向不同的躯干骨，"
+                        "或确认左右上臂骨分别指向身体两侧")
             return {'CANCELLED'}
         if body_left is None:
             self.report({'WARNING'},
@@ -102,9 +127,14 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
                         "请确认左右上臂骨分别指向身体两侧的骨骼")
             return {'CANCELLED'}
 
-        if not apply_armature_transforms(context, obj):
-            self.report({'WARNING'}, "应用骨架变换失败")
+        transform_notes = []
+        if not apply_armature_transforms(context, obj, transform_notes):
+            self.report({'WARNING'},
+                        transform_notes[-1] if transform_notes
+                        else "应用骨架变换失败")
             return {'CANCELLED'}
+        if transform_notes:
+            self.report({'INFO'}, transform_notes[0])
         
         # 获取骨骼名称（前置校验已确认四项都存在）
         arm_bones = {
@@ -285,8 +315,7 @@ class OBJECT_OT_convert_to_apose(bpy.types.Operator):
             # 7. 构造身体坐标系（校验阶段已确认可用，此处按变换后的矩阵重算）
             body_up, body_left, left_source, _ = _build_body_frame()
             body_fwd = body_left.cross(body_up).normalized()
-            print(f"[A-Pose] 身体坐标系来源：上半身({body_names['上半身']})/首({body_names['首']})，"
-                  f"左右轴取自{left_source}")
+            print(f"[A-Pose] 身体坐标系来源：{left_source}")
 
             edit_bones = obj.data.bones
             converted_bones = []

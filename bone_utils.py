@@ -1,6 +1,11 @@
 from mathutils import Matrix, Vector
 import bpy
 
+try:  # 作为插件包导入
+    from .tools.single_user import split_shared_data
+except (ImportError, ValueError):  # 独立导入（sys.path 含项目根）
+    from tools.single_user import split_shared_data
+
 def _tag_ui_redraw(context):
     """请求界面重绘，让 Outliner 丢弃刚被删除的数据块条目。"""
     screen = getattr(context, "screen", None)
@@ -243,8 +248,13 @@ def get_bound_meshes(armature):
     return meshes
 
 
-def apply_armature_transforms(context, armature_obj=None):
-    """自动应用骨架和网格对象的变换"""
+def apply_armature_transforms(context, armature_obj=None, notes=None):
+    """自动应用骨架和网格对象的变换。
+
+    notes 可传一个空列表，用来把「已拆分共享网格」等信息回传给调用方报告；
+    不改变返回值语义（成功 True / 失败 False）。
+    """
+    notes = notes if notes is not None else []
     try:
         # 确保在对象模式
         if bpy.context.object and bpy.context.object.mode != 'OBJECT':
@@ -275,6 +285,33 @@ def apply_armature_transforms(context, armature_obj=None):
                 if not _is_identity_matrix(deform):
                     pose_deforms[pose_bone.name] = deform
 
+        # 选择骨架层级：transform_apply 只会作用在这批对象上
+        bpy.ops.object.select_all(action='DESELECT')
+        armature.select_set(True)
+        bpy.context.view_layer.objects.active = armature
+        bpy.ops.object.select_hierarchy(direction='CHILD', extend=True)
+
+        # 共享数据块只要还有一个引用者没被选中，transform_apply 就会报
+        # "Cannot apply to a multi user" 并中断整条流程。这里只拆真正挡路的那批，
+        # 并且放在形态键备份之前，保证备份落在最终要被烘的数据块上。
+        copied, failed = split_shared_data(
+            list(bpy.context.selected_objects), bpy.data.objects)
+        if copied:
+            message = "已将 %d 个共享网格拆为单用户：%s" % (
+                len(copied), "、".join(copied[:3]) +
+                ("等" if len(copied) > 3 else ""))
+            print("[应用变换] " + message)
+            notes.append(message)
+        if failed:
+            reason = "无法拆分共享数据：" + "；".join(
+                "%s(%s)" % item for item in failed)
+            print("[应用变换] " + reason)
+            notes.append(reason)
+            bpy.ops.object.select_all(action='DESELECT')
+            armature.select_set(True)
+            bpy.context.view_layer.objects.active = armature
+            return False
+
         # 带形态键的网格无法直接应用变换：先备份并移除形态键，应用后再恢复
         # 记录应用前后的世界矩阵，用于把形态键增量换算到新的网格数据空间
         if hasattr(context, "view_layer"):
@@ -294,11 +331,6 @@ def apply_armature_transforms(context, armature_obj=None):
                 shape_key_backups.append(
                     (child, backup, child.matrix_world.copy()))
 
-        # 选择骨架层级并应用变换
-        bpy.ops.object.select_all(action='DESELECT')
-        armature.select_set(True)
-        bpy.context.view_layer.objects.active = armature
-        bpy.ops.object.select_hierarchy(direction='CHILD', extend=True)
         applied = False
         try:
             bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
@@ -383,6 +415,13 @@ def check_and_scale_skeleton(obj):
     """
     # 切换到对象模式应用当前旋转
     bpy.ops.object.mode_set(mode='OBJECT')
+    # 骨架数据被别的骨架共用时，transform_apply 同样会拒绝；先拆成单用户
+    copied, failed = split_shared_data([obj], bpy.data.objects)
+    if copied:
+        print("[缩放骨架] 已将共享骨架数据拆为单用户：" + "、".join(copied))
+    if failed:
+        raise RuntimeError("骨架数据无法拆成单用户：" + "；".join(
+            "%s(%s)" % item for item in failed))
     # 应用当前旋转
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
     

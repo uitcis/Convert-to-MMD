@@ -13,6 +13,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import mapping_core as core  # noqa: E402
+import mapping_detect as detect_mod  # noqa: E402
+from single_user import objects_needing_single_user  # noqa: E402
 
 
 def make_feature(name, head=(0.0, 0.0, 0.0), tail=(0.0, 0.0, 0.1),
@@ -2832,6 +2834,256 @@ class BodyPlanTests(unittest.TestCase):
         # 没有 plan（解析失败 / 低置信）→ 全部放行
         self.assertFalse(core.body_plan_rejects(
             "left_upper_arm_bone", features["ThighL"], None))
+
+
+class SingleUserTests(unittest.TestCase):
+    """transform_apply 的单用户判据：只看未参加本次操作的对象引用。"""
+
+    @staticmethod
+    def _obj(name, kind, data=None):
+        return SimpleNamespace(name=name, type=kind, data=data)
+
+    def test_shared_with_unselected_object_must_split(self):
+        data = object()
+        child = self._obj("child", "MESH", data)
+        outside = self._obj("outside", "MESH", data)
+        self.assertEqual(
+            objects_needing_single_user([child], [child, outside]), ["child"])
+
+    def test_shared_only_with_selected_objects_need_not_split(self):
+        data = object()
+        a = self._obj("a", "MESH", data)
+        b = self._obj("b", "MESH", data)
+        self.assertEqual(objects_needing_single_user([a, b], [a, b]), [])
+
+    def test_fake_user_alone_does_not_count(self):
+        """data.users 会被 fake user 撑到 2，但 transform_apply 实测不报错。"""
+        data = SimpleNamespace(users=2)
+        child = self._obj("child", "MESH", data)
+        self.assertEqual(objects_needing_single_user([child], [child]), [])
+
+    def test_armature_data_is_checked_too(self):
+        data = object()
+        arm = self._obj("arm", "ARMATURE", data)
+        other = self._obj("other_arm", "ARMATURE", data)
+        self.assertEqual(
+            objects_needing_single_user([arm], [arm, other]), ["arm"])
+
+    def test_order_is_deterministic(self):
+        data = object()
+        z = self._obj("z", "MESH", data)
+        a = self._obj("a", "MESH", data)
+        outside = self._obj("outside", "MESH", data)
+        self.assertEqual(
+            objects_needing_single_user([z, a], [z, a, outside]), ["a", "z"])
+
+    def test_unrelated_type_and_no_data_are_ignored(self):
+        data = object()
+        mesh = self._obj("mesh", "MESH", data)
+        empty = self._obj("empty", "EMPTY", data)
+        nodata = self._obj("nodata", "MESH", None)
+        self.assertEqual(
+            objects_needing_single_user([empty, nodata], [empty, nodata, mesh]),
+            [])
+
+
+class ShoulderGateRepairTests(unittest.TestCase):
+    """肩字段的两处防误杀：clavicle 强别名 + 派生失败不倒灌。"""
+
+    def test_clavicle_is_strong_alias_for_shoulder(self):
+        """锁骨是肩字段的标准名，必须拿精确档才能过零权重豁免。"""
+        for side, letter in (("left", "L"), ("right", "R")):
+            self.assertTrue(core._strong_alias_hit(
+                "%s_shoulder_bone" % side,
+                core._tokens("G Clavicle %s" % letter)))
+
+    def test_failed_upper_arm_derivation_keeps_shoulder(self):
+        """父骨够不上锁骨时撤销派生，不能清空肩让辅助骨顶替。"""
+        features = {
+            "Spine": make_feature("Spine", head=(0.0, 0.0, 0.5)),
+            "Shoulder": make_feature(
+                "Shoulder", head=(0.3, 0.0, 0.7), parent="Spine",
+                children=("Forearm",)),
+            "Forearm": make_feature(
+                "Forearm", head=(0.35, 0.0, 0.7), parent="Shoulder"),
+        }
+        assignments = {
+            "left_shoulder_bone": {"bone": "Shoulder", "score": 0.8},
+            "left_lower_arm_bone": {"bone": "Forearm", "score": 0.8},
+        }
+        ctx = {"side_axis": 0, "midline": 0.0, "span": 1.0}
+        core._repair_upper_arm_chain(assignments, features, ctx)
+        self.assertEqual(assignments["left_shoulder_bone"]["bone"], "Shoulder")
+        self.assertNotIn("left_upper_arm_bone", assignments)
+
+
+class ParentCycleSafetyTests(unittest.TestCase):
+    """parent 自环不能让父链遍历死循环（损坏导入骨架可产生自环）。"""
+
+    @staticmethod
+    def _run_with_timeout(func, args, seconds=3.0):
+        """在独立线程里跑，超时返回 None（用 daemon 避免阻塞退出）。"""
+        import threading
+        box = {}
+
+        def worker():
+            try:
+                box["value"] = func(*args)
+            except Exception as exc:
+                box["error"] = exc
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+        t.join(seconds)
+        if t.is_alive():
+            return None  # 超时 = 死循环
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def test_is_ancestor_with_self_cycle(self):
+        features = {
+            "Root": make_feature("Root", parent="Root"),
+            "Child": make_feature("Child", parent="Root"),
+        }
+        # 查一个不在链上的祖先：必须遍历 Root→Root→... 才能判定 False。
+        # 若查 "Root" 会在第一次迭代就返回 True，测不到循环。
+        result = self._run_with_timeout(
+            core._is_ancestor, (features, "Missing", "Child"))
+        self.assertIsNotNone(result, "_is_ancestor 在自环上死循环")
+        self.assertFalse(result)
+
+    def test_spine_ancestor_conflict_with_self_cycle(self):
+        features = {
+            "Root": make_feature("Root", parent="Root"),
+            "Spine": make_feature("Spine", parent="Root"),
+        }
+        candidate = features["Spine"]
+        result = self._run_with_timeout(
+            core._spine_ancestor_conflict, (candidate, features))
+        self.assertIsNotNone(result, "_spine_ancestor_conflict 在自环上死循环")
+
+    def test_detect_lca_with_self_cycle(self):
+        """_find_hip_by_feet 内部的 _lca 是第一个卡死点。"""
+        # 两只脚各自 parent 指向自己：_lca 收集 a 的祖先时会把同一个
+        # 名字反复加入，无 seen 保护时 name 永不变成 None。
+        features = {
+            "Root": make_feature("Root", head=(0.0, 0.0, 0.0),
+                                 parent=None),
+            "L": make_feature("L", head=(-0.1, 0.0, 0.0), parent="L"),
+            "R": make_feature("R", head=(0.1, 0.0, 0.0), parent="R"),
+        }
+        result = self._run_with_timeout(
+            core._find_hip_by_feet, (features, 2, 0.0, 2.0, 0))
+        self.assertIsNotNone(result, "_lca 在自环上死循环")
+
+
+class SideAxisBySeamTests(unittest.TestCase):
+    """网格接缝双手掌定横轴：不预设左右、不依赖骨名。"""
+
+    @staticmethod
+    def _two_hands():
+        """左右两只手：掌骨在 X=±0.5，各挂 4 条细长指链。"""
+        definitions = [
+            ("Root", None, (0.0, 0.0, 0.0)),
+            ("Spine", "Root", (0.0, 0.0, 0.5)),
+            ("Chest", "Spine", (0.0, 0.0, 1.0)),
+            ("Head", "Chest", (0.0, 0.0, 1.4)),
+        ]
+        vcount, adj = {}, {}
+        for side, x in (("L", 0.5), ("R", -0.5)):
+            wrist = f"Wrist{side}"
+            palm = f"Hand{side}"
+            definitions.append((wrist, "Chest", (x * 0.6, 0.0, 1.0)))
+            definitions.append((palm, wrist, (x, 0.0, 1.0)))
+            vcount[palm] = 500
+            for finger in range(4):
+                head = (x + (0.1 + 0.03 * finger) * (1 if side == "L" else -1),
+                        0.0, 1.0 - 0.02 * finger)
+                prev = palm
+                for seg in range(3):
+                    name = f"{side}F{finger}_{seg}"
+                    definitions.append((name, prev, (
+                        head[0] + 0.04 * seg * (1 if side == "L" else -1),
+                        head[1], head[2])))
+                    vcount[name] = 100
+                    prev = name
+                adj[(palm, f"{side}F{finger}_0")] = 100
+        parent_of = {n: p for n, p, _ in definitions}
+
+        def depth_of(name):
+            depth, current = 0, parent_of.get(name)
+            while current:
+                depth += 1
+                current = parent_of.get(current)
+            return depth
+
+        features = {}
+        for name, parent, head in definitions:
+            features[name] = make_feature(
+                name, head=head, parent=parent,
+                children=[n for n, p, _ in definitions if p == name],
+                depth=depth_of(name),
+                length=0.05 if "F" in name else 0.2,
+                z_pct=head[2] / 1.4, weight_sum=100.0)
+        return features, 1.4, vcount, adj
+
+    def test_palms_give_horizontal_axis(self):
+        """两只手掌连线给出 X(0)，即使五线结构判据会误判。"""
+        features, span, vcount, adj = self._two_hands()
+        detect_mod.set_skin_seams(features, vcount, adj)
+        try:
+            axis, palms = detect_mod.detect_side_axis_by_palms(features, span, 2)
+            self.assertEqual(axis, 0, f"横轴应为 X，实为 {axis}")
+            self.assertEqual(len(palms), 2)
+            self.assertIn("HandL", palms)
+            self.assertIn("HandR", palms)
+        finally:
+            detect_mod.clear_skin_seams()
+
+    def test_detect_side_axis_prefers_palms(self):
+        """detect_side_axis 优先用接缝结果，不用五线打分。"""
+        features, span, vcount, adj = self._two_hands()
+        detect_mod.set_skin_seams(features, vcount, adj)
+        try:
+            self.assertEqual(core.detect_side_axis(features, up_axis=2), 0)
+        finally:
+            detect_mod.clear_skin_seams()
+
+    def test_low_hands_rejected(self):
+        """脚趾贴地（z_pct≈0.02）不能被当成手掌。"""
+        features, span, vcount, adj = self._two_hands()
+        for name in ("HandL", "HandR"):
+            features[name].z_pct = 0.02
+        detect_mod.set_skin_seams(features, vcount, adj)
+        try:
+            axis, palms = detect_mod.detect_side_axis_by_palms(
+                features, span, 2)
+            self.assertIsNone(axis, "脚趾高度的骨不该被当成手掌")
+            self.assertIsNone(palms)
+        finally:
+            detect_mod.clear_skin_seams()
+
+    def test_height_mismatch_rejected(self):
+        """一高一低两个「手掌」（头部装饰 + 手）不能凑成一对。"""
+        features, span, vcount, adj = self._two_hands()
+        features["HandL"].z_pct = 0.32
+        features["HandR"].z_pct = 0.13
+        detect_mod.set_skin_seams(features, vcount, adj)
+        try:
+            axis, _palms = detect_mod.detect_side_axis_by_palms(
+                features, span, 2)
+            self.assertIsNone(axis, "左右高度差过大的两骨不该被当成双手")
+        finally:
+            detect_mod.clear_skin_seams()
+
+    def test_no_skin_falls_back(self):
+        """无蒙皮数据时接缝判据返回 None，走原有兜底。"""
+        features, span, _vcount, _adj = self._two_hands()
+        detect_mod.clear_skin_seams()
+        axis, palms = detect_mod.detect_side_axis_by_palms(features, span, 2)
+        self.assertIsNone(axis)
+        self.assertIsNone(palms)
 
 
 if __name__ == "__main__":

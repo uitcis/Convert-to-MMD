@@ -36,7 +36,9 @@ dev/
 ├── scan_new.txt               候选生成优化后的同一份扫描（对比对象为上一行）
 ├── scan_axis.txt              侧轴/上轴判据修正后的扫描快照
 ├── scan_fix.txt               姿态判定与侧别修复前的扫描快照
-├── scan_geo.txt               几何身体划分接入后的扫描快照（当前基线）
+├── scan_geo.txt               几何身体划分接入后的扫描快照（回退前旧基线）
+├── scan_fixed.txt             肩字段权重门修复后的扫描快照
+├── scan_after_seamaxis.txt    网格接缝双手掌定侧轴后的全量扫描快照（当前基线）
 ├── posture_scan.txt           193 套骨架的站姿判定结果
 ├── geo_scan.txt               9 套骨架的几何划分与骨名对账
 ├── compare_scan.py            对比两份扫描快照，列出变好/变差的骨架
@@ -53,9 +55,18 @@ dev/
 ├── probe_restpose.py          rest 姿态下的骨骼旋转是否为单位（判断模型自带非站姿）
 ├── probe_pose_source.py       骨骼坐标取自 rest 还是 pose/动画
 ├── probe_noname.py            抹掉骨名后仅靠几何能否定位各部位
+├── probe_shoulder_gate.py     零权重正骨被 weight_gate 否决的条件探针（GATE_FIELD/GATE_WORDS 可指定字段）
 ├── render_model.py            正交三视图 + 透视 X-Ray 渲染，人工核对骨架（输出到 renders/）
+├── smoke_multi_user.py        多用户网格冒烟测试：共享数据自动拆分、层级外对象不受影响
+├── smoke_one_click.py         一键全流程端到端冒烟测试
+├── fuzz_solver.py             畸形骨架 fuzz：空骨/删骨/NaN/parent 自环/重名等，查死循环与非法状态
+├── probe_field_gaps.py        各字段「没填上/填错」的原因探针：逐字段输出候选与落选理由
+├── probe_upper_debug.py       上半身字段的候选打分与落选原因调试
+├── probe_oneclick_timing.py   一键全流程各阶段耗时
+├── probe_perf_batch.py        批量场景的求解耗时与内存占用
 ├── apose_operator_smoke.py    A-Pose 最小场景跨版本兼容（4.0/4.2 无工程文件）
 ├── apose_operator_verify.py   A-Pose 真实工程端到端
+├── smoke_apose_geo_up.py      A-Pose up 轴几何兜底：上半身/首留空时仍能定纵轴
 ├── apose_render/              A-Pose 渲染对照脚本与截图（脚本用 __file__ 同目录出图）
 ├── docs/                      审查报告与算法笔记
 └── reference/                 本地参考资料（.gitignore 忽略，不进仓库）
@@ -134,11 +145,11 @@ dev/
 以下命令都在**仓库根目录**执行。
 
 ```bash
-# 一条命令跑完全部检查：语法 → 单测(171 项) → 域划分来源 → 四工程全链路
+# 一条命令跑完全部检查：语法 → 单测(197 项) → 域划分来源 → 四工程全链路
 #   加 -SkipChain 跳过全链路（约 20 秒）；-Blender/ -Models 可覆盖路径
 powershell -ExecutionPolicy Bypass -File dev/run_all_checks.ps1
 
-# 单测（171 项，纯 Python，无需 Blender）
+# 单测（197 项，纯 Python，无需 Blender）
 python -m unittest dev.test_mapping_core dev.test_apose_validate dev.test_armature_merge
 
 # 域划分来源：每套骨架实际走了哪条读法（现有只有 bottom_up）
@@ -146,6 +157,9 @@ python -m unittest dev.test_mapping_core dev.test_apose_validate dev.test_armatu
 
 # 泛化探针（四套命名体系，核心骨应 15/15）
 python dev/generality_probe.py
+
+# 多用户网格自动拆分（内置合成场景，无需工程文件）
+"$BLENDER" --background --factory-startup --python dev/smoke_multi_user.py
 
 # 基线 / 核心骨 / 错配探针（需要 Blender）
 BLENDER="/e/Programs/blender-5.1.0-windows-x64/blender.exe"
@@ -186,9 +200,14 @@ python dev/compare_scan.py dev/scan_snapshot.txt dev/scan_new.txt
 
 | 模型 | 骨架 | 填充 | 稳妥 | 链断裂 |
 |---|---|---|---|---|
-| Vipe - test（TP） | PC_TP_Female_Red02.ao | 58/64 | 46 | 0 |
-| Gley | TFD_Gley | 58/64 | 53 | 0 |
-| DNF | gai.blend | 59/64 | 50 | 0 |
+| Vipe - test（TP） | PC_TP_Female_Red02.ao | 54/64 | 38 | 0 |
+| Gley | TFD_Gley | 54/64 | 52 | 0 |
+| DNF | gai.blend | 55/64 | 22 | 0 |
+
+> 2026-12-05 校准：`CONFIDENCE_THRESHOLD` 0.55→0.66、`LOW_CONF_REPORT_SCORE`
+> 0.45→0.54 之后，solid 口径收紧，旧表里的 46/53/50 是旧阈值下的数字。
+> 以上为同模型连跑 3 次完全一致的确定性结果。关键字段（肩/上臂/小臂/手/腿/
+> 小腿/脚/趾）三套全部命中正确骨，链断裂均为 0。
 
 新增模型实测（2026-11-28）：
 

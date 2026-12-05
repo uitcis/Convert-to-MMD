@@ -35,6 +35,17 @@ EVIDENCE_WEIGHTS = {
 # 权重门槛从桶里取 5%/95% 加权分位数，避免单个离群顶点决定边界。
 WEIGHT_HIST_BINS = 64
 
+# 蒙皮网格的空间一致性门槛（单位：骨架对角线）。
+# 「带 armature 修改器指向本骨架」只说明绑定关系成立，不说明这套网格
+# 真的是这套骨架的皮肤——导出文件常把同骨架体系的**其他角色**的服装
+# 留在场景里（DAZ Genesis 8 服装共用骨名），它们绑定到当前骨架却摆在
+# 几十米外。一旦算进来，接缝、独占锚点、包围盒全被别人的皮肤污染，
+# 手指排序直接错乱（实测 RE2 的 lHand 锚点被拉到 58 米外）。
+# 判据取**两个包围盒的间隔**：只要网格有一端碰到骨架就不排除，避免
+# 骨架本身退化（扁平道具骨架）时把正常网格误判成外来物。
+# 实测 114 套骨架：正常网格间隔 ≤0.035，外来服装 ≥62，中间完全空。
+SKIN_SPATIAL_TOL = 1.0
+
 
 class BoneFeature:
     """单根骨骼的几何/拓扑/权重特征。"""
@@ -164,7 +175,8 @@ def _unbound_skin_meshes(features):
     return meshes
 
 
-def _collect_skin_data(armature, features, z_min, span, up_axis):
+def _collect_skin_data(armature, features, z_min, span, up_axis,
+                       spatial_check=True):
     """一趟遍历同时算出权重统计、蒙皮接缝与包络半径。
 
     三项统计原本各扫一遍全部顶点、每遍重算一次 matrix @ vertex.co，实测
@@ -215,6 +227,13 @@ def _collect_skin_data(armature, features, z_min, span, up_axis):
     envelope_span = float(projected.max() - projected.min())
     do_envelope = envelope_span > 1e-9
 
+    # 骨架在世界空间的包围盒与对角线：蒙皮网格的空间一致性判据参照物。
+    skel_lo = head_w.min(axis=0)
+    skel_hi = head_w.max(axis=0)
+    skel_diag = float(np.linalg.norm(skel_hi - skel_lo))
+    do_spatial = spatial_check and skel_diag > 1e-9
+    used_meshes = 0
+
     weight_sum = np.zeros(bone_count, dtype=np.float64)
     centroid_sum = np.zeros((bone_count, 3), dtype=np.float64)
     hist_sum = np.zeros(bone_count * WEIGHT_HIST_BINS, dtype=np.float64)
@@ -255,6 +274,21 @@ def _collect_skin_data(armature, features, z_min, span, up_axis):
         coords_world = _transform(coords, _mat4_np(mesh_obj.matrix_world))
         coords_local = (_transform(coords_world, inv_np)
                         if inv_np is not None else coords_world)
+
+        # ---- 空间一致性：绑定关系成立 ≠ 这套网格是这套骨架的皮肤 ----
+        # 判两个包围盒的间隔（见 SKIN_SPATIAL_TOL）。必须放在所有统计之前：
+        # 外来服装一旦进入接缝/锚点/包围盒，这套骨架就会拿到别人的皮肤。
+        if do_spatial:
+            skin_mask = known & (weights > 1e-4)
+            if skin_mask.any():
+                skin_pts = coords_world[vertex_ids[skin_mask]]
+                sep = np.maximum(
+                    0.0,
+                    np.maximum(skel_lo - skin_pts.max(axis=0),
+                               skin_pts.min(axis=0) - skel_hi))
+                if float(np.linalg.norm(sep)) > SKIN_SPATIAL_TOL * skel_diag:
+                    continue
+        used_meshes += 1
 
         # ---- 蒙皮接缝 ----
         seam_mask = known & (weights > detect.SEAM_WEIGHT)
@@ -316,14 +350,13 @@ def _collect_skin_data(armature, features, z_min, span, up_axis):
         ww = weights[weight_mask]
         weight_sum += np.bincount(wb, weights=ww, minlength=bone_count)
         local_pts = coords_local[wv]
-        # 注意：这里刻意保持旧语义——每个「顶点×影响骨」元素累加一次坐标
-        # （未加权），之后却除以加权 weight_sum。真正的加权质心应为
-        # Σ(w·co)/Σw；旧值在多影响顶点上会膨胀到网格包围盒之外，只在
-        # 没有接缝锚点时作兜底（mapping_detect._mesh_anchor）。本次重构
-        # 不改这个口径，改动前先保证等价。
+        # 加权质心 Σ(w·co)/Σw，与 weight_sum 同为加权口径。
+        # 旧实现漏乘 ww，多影响顶点会把质心拉到网格包围盒外；这里只在
+        # 手指排序的网格锚点兜底用（mapping_detect._mesh_anchor），
+        # 有接缝锚点时不走，但口径本身必须自洽。
         for axis in range(3):
             centroid_sum[:, axis] += np.bincount(
-                wb, weights=local_pts[:, axis], minlength=bone_count)
+                wb, weights=ww * local_pts[:, axis], minlength=bone_count)
         if span > 0:
             # floor 而非 int()：int() 向零截断，略低于骨架最低点的顶点会被
             # 记进第 0 桶而不是 weight_far，脚底/裙摆下沿正好落在这个区间。
@@ -397,6 +430,12 @@ def _collect_skin_data(armature, features, z_min, span, up_axis):
             count = int(owned_count[i])
             anchor[name] = tuple(float(owned_sum[i, axis]) / count
                                  for axis in range(3))
+    # 全部网格都被判成外来物 → 判据对这套骨架不适用（骨架包围盒退化到
+    # 无法当参照物）。退回不过滤重跑一遍，宁可放过不可错杀；上一趟所有
+    # 统计都被 continue 跳过，没有往 features 写任何东西，重跑是干净的。
+    if spatial_check and seam_meshes and not used_meshes:
+        return _collect_skin_data(armature, features, z_min, span, up_axis,
+                                  spatial_check=False)
     return vcount, adj, anchor, bounds
 
 
