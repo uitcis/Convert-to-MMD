@@ -32,6 +32,7 @@ import bpy
 from mathutils import Vector
 
 from .mapping_common import CONFIDENCE_THRESHOLD
+from .mesh_bind import bound_meshes as _bound_meshes
 from .merge_plan import (
     SECONDARY_BONES_KEY, has_both_sides, plan_bone_names, variant_pair,
 )
@@ -51,26 +52,10 @@ BACKFILL_FROM_SECONDARY = False
 MERGED_DRIFT_WARN = 0.05
 
 
-
 # ---------------------------------------------------------------- 检测
 
 def _armature_objects():
     return [obj for obj in bpy.data.objects if obj.type == "ARMATURE"]
-
-
-def _bound_meshes(armature):
-    """绑定到该骨架的网格（修改器或父级任一指向即算）。"""
-    bound = []
-    for obj in bpy.data.objects:
-        if obj.type != "MESH":
-            continue
-        targets = {mod.object for mod in obj.modifiers
-                   if mod.type == "ARMATURE" and mod.object}
-        if obj.parent and obj.parent.type == "ARMATURE":
-            targets.add(obj.parent)
-        if armature in targets:
-            bound.append(obj)
-    return bound
 
 
 def _mesh_armatures(mesh):

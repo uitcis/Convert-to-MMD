@@ -13,6 +13,7 @@ from mathutils import Vector
 from . import mapping_core as core
 from . import mapping_detect as detect
 from . import merge_plan as core_plan
+from .mesh_bind import bound_meshes as _bound_meshes
 
 FIELD_ORDER = core.FIELD_ORDER
 field_label = core.field_label
@@ -87,20 +88,6 @@ class BoneFeature:
             return None
         return self.radius_sum / self.radius_weight
 
-
-
-def _bound_meshes(armature):
-    meshes = []
-    for obj in bpy.data.objects:
-        if obj.type != "MESH":
-            continue
-        bound = obj.parent == armature
-        if not bound:
-            bound = any(m.type == "ARMATURE" and m.object == armature
-                        for m in obj.modifiers)
-        if bound:
-            meshes.append(obj)
-    return meshes
 
 
 def _point_segment_distance(point, head, tail, length):

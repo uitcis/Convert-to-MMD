@@ -2,8 +2,10 @@ from mathutils import Matrix, Vector
 import bpy
 
 try:  # 作为插件包导入
+    from .tools.mesh_bind import bound_meshes
     from .tools.single_user import split_shared_data
 except (ImportError, ValueError):  # 独立导入（sys.path 含项目根）
+    from tools.mesh_bind import bound_meshes
     from tools.single_user import split_shared_data
 
 def _tag_ui_redraw(context):
@@ -235,17 +237,7 @@ def _restore_shape_keys(mesh_obj, backup, delta_matrix):
 
 def get_bound_meshes(armature):
     """返回所有绑定到该骨架的网格：Armature 修改器指向它，或父级是它（取并集）。"""
-    meshes = []
-    for obj in bpy.data.objects:
-        if obj.type != 'MESH':
-            continue
-        has_armature_modifier = any(
-            mod.type == 'ARMATURE' and mod.object == armature
-            for mod in obj.modifiers
-        )
-        if obj.parent == armature or has_armature_modifier:
-            meshes.append(obj)
-    return meshes
+    return bound_meshes(armature)
 
 
 def _aabb(points):

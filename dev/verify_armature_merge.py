@@ -26,6 +26,8 @@ MODEL = "" if SYNTHETIC else bpy.data.filepath
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+from mesh_bind import bound_meshes  # noqa: E402
+
 results = []
 
 
@@ -56,18 +58,6 @@ def md5(path):
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def bound_meshes(armature):
-    meshes = []
-    for obj in bpy.data.objects:
-        if obj.type != "MESH":
-            continue
-        if obj.parent == armature or any(
-                mod.type == "ARMATURE" and mod.object == armature
-                for mod in obj.modifiers):
-            meshes.append(obj)
-    return meshes
 
 
 def select(obj):

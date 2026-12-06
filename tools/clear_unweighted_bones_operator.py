@@ -23,17 +23,7 @@ class OBJECT_OT_clear_unweighted_bones(bpy.types.Operator):
 
     def get_bound_meshes(self, armature):
         """所有绑定到该骨架的网格（Armature 修改器指向它，或父级是它，取并集）。"""
-        meshes = []
-        for obj in bpy.data.objects:
-            if obj.type != 'MESH':
-                continue
-            has_modifier = any(
-                mod.type == 'ARMATURE' and mod.object == armature
-                for mod in obj.modifiers
-            )
-            if obj.parent == armature or has_modifier:
-                meshes.append(obj)
-        return meshes
+        return bone_utils.get_bound_meshes(armature)
 
     def preprocess_mesh_weights(self, mesh_objects, candidate_names):
         """预处理网格权重，返回至少拥有一个非零权重的候选骨骼名集合。
