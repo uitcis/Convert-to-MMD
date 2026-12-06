@@ -38,10 +38,10 @@ if not MODEL:
 print("MODEL", MODEL)
 bpy.ops.wm.open_mainfile(filepath=MODEL)
 
-# 取骨骼最多的骨架作为主骨架
-armature = max(
-    (obj for obj in bpy.data.objects if obj.type == 'ARMATURE'),
-    key=lambda obj: len(obj.data.bones))
+# 取与网格尺寸最接近的骨架作为主骨架
+from convert_to_mmd.bone_utils import pick_main_armature  # noqa: E402
+
+armature = pick_main_armature()
 # 不用 bpy.ops.object.select_all：某些多场景 .blend 打开后 poll() 失败。
 # 直接改选中状态即可，后续 operator 只依赖 active object。
 for obj in bpy.context.view_layer.objects:

@@ -46,9 +46,10 @@ def armatures():
 
 
 def active_armature():
-    for obj in armatures():
-        return obj
-    return None
+    """取与全网网格尺寸最接近的骨架。多骨架工程里第一套常是面部/头发，
+    范围只有头部，走不完流程；同一文件里的次骨架也可能是道具用的。"""
+    import convert_to_mmd.bone_utils as bu
+    return bu.pick_main_armature()
 
 
 # --- A. 失败路径：没有骨架 ---------------------------------------------

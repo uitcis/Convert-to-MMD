@@ -20,6 +20,8 @@ sys.modules["convert_to_mmd"] = _pkg
 _spec.loader.exec_module(_pkg)
 _pkg.register()
 
+from convert_to_mmd import bone_utils  # noqa: E402
+
 PROBLEMS = []
 
 
@@ -66,7 +68,7 @@ for blend in argv:
     if not armatures:
         check(tag, "找到骨架", False)
         continue
-    main = max(armatures, key=lambda o: len(o.data.bones))
+    main = bone_utils.pick_main_armature(armatures)
     before_bones = len(main.data.bones)
     bpy.context.view_layer.objects.active = main
     print("  主骨架 %s（%d 骨，场景骨架 %d 套），编辑模式=%s"

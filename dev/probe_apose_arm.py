@@ -27,8 +27,9 @@ MODEL = (sys.argv[sys.argv.index("--") + 1]
          r"D:\Users\ASUS\3D Objects\王者世界镜\镜.blend")
 bpy.ops.wm.open_mainfile(filepath=MODEL)
 
-arm = max((o for o in bpy.data.objects if o.type == 'ARMATURE'),
-          key=lambda o: len(o.data.bones))
+from ctm_apose_probe.bone_utils import pick_main_armature  # noqa: E402
+
+arm = pick_main_armature()
 bpy.ops.object.select_all(action='DESELECT')
 arm.select_set(True)
 bpy.context.view_layer.objects.active = arm

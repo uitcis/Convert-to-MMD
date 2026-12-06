@@ -248,6 +248,86 @@ def get_bound_meshes(armature):
     return meshes
 
 
+def _aabb(points):
+    """点列的轴对齐包围盒 (min, max)，无点返回 None。"""
+    iterator = iter(points)
+    try:
+        first = next(iterator)
+    except StopIteration:
+        return None
+    lo = first.copy()
+    hi = first.copy()
+    for point in iterator:
+        for axis in range(3):
+            if point[axis] < lo[axis]:
+                lo[axis] = point[axis]
+            elif point[axis] > hi[axis]:
+                hi[axis] = point[axis]
+    return lo, hi
+
+
+def _mesh_bounds(objects):
+    points = []
+    for obj in objects:
+        matrix = obj.matrix_world
+        points.extend(matrix @ Vector(corner) for corner in obj.bound_box)
+    return _aabb(points)
+
+
+def _armature_bounds(armature):
+    points = []
+    matrix = armature.matrix_world
+    for bone in armature.data.bones:
+        points.append(matrix @ bone.head_local)
+        points.append(matrix @ bone.tail_local)
+    return _aabb(points)
+
+
+def _axis_ratio(a_lo, a_hi, m_lo, m_hi, axis):
+    """同一轴上骨架尺寸与网格尺寸的吻合度，1 为完全一致。"""
+    span = a_hi[axis] - a_lo[axis]
+    ref = m_hi[axis] - m_lo[axis]
+    if span <= 1e-9 or ref <= 1e-9:
+        return 0.0
+    return min(span, ref) / max(span, ref)
+
+
+def pick_main_armature(armatures=None):
+    """多骨架工程里挑角色主骨架：骨架范围与全网网格范围最接近的那套。
+
+    只看最长的两轴（身高、展宽），第三轴不参与——部分骨架带体外 IK 目标，
+    厚度方向会把包围盒撑大。尺寸几乎并列（差 0.05 内）时取骨数最多的，
+    因为控制骨更全。退回顺序：无网格时纯按骨数。
+    """
+    if armatures is None:
+        armatures = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE']
+    armatures = [obj for obj in armatures if obj.type == 'ARMATURE']
+    if not armatures:
+        return None
+    if len(armatures) == 1:
+        return armatures[0]
+
+    meshes = [obj for obj in bpy.data.objects if obj.type == 'MESH']
+    mesh_box = _mesh_bounds(meshes) if meshes else None
+
+    scored = []
+    for armature in armatures:
+        score = 0.0
+        box = _armature_bounds(armature)
+        if box and mesh_box:
+            ratios = sorted(
+                (_axis_ratio(box[0], box[1], mesh_box[0], mesh_box[1], axis)
+                 for axis in range(3)),
+                reverse=True)
+            score = (ratios[0] + ratios[1]) / 2.0
+        scored.append((score, len(armature.data.bones), armature.name, armature))
+
+    best = max(item[0] for item in scored)
+    close = [item for item in scored if item[0] >= best - 0.05]
+    close.sort(key=lambda item: (-item[1], item[2]))
+    return close[0][3]
+
+
 def apply_armature_transforms(context, armature_obj=None, notes=None):
     """自动应用骨架和网格对象的变换。
 
