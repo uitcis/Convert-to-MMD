@@ -3086,5 +3086,163 @@ class SideAxisBySeamTests(unittest.TestCase):
         self.assertIsNone(palms)
 
 
+class LegForbiddenOrderIndependenceTests(unittest.TestCase):
+    """腿/脚禁区的判定不得依赖「赋值顺序」。
+
+    这是 HOK_Jing（SK_010250100029.ao）的根因修复。该 rig 的真实拓扑是
+    `root → pelvis → spine_00..03 → neck_01 → head → hair_Root → hair_*`，
+    腿上没有任何骨——腿字段唯一的候选全是头发物理骨。
+
+    原实现的双向校验都靠「对方字段此刻填了什么」：
+      腿字段自查「已赋值的锚点字段」、锚点字段自查「已赋值的腿字段」。
+    于是求解器可以靠**把锚点字段留空**绕开禁区——锚点一空，禁区消失，
+    头发骨立刻能填进腿字段；而正确的 `neck_01` 又因为「是那根头发骨的
+    祖先」被反向否决 → 颈骨空 → 上半身主链推导整段跳过 →
+    上半身2/3/4 全空（filled 11→8）。
+
+    修复后禁区由「锚点**候选**骨的后代集合」预先算好，与谁先赋值无关。
+    """
+
+    def setUp(self):
+        # HOK_Jing 的真实拓扑：颈 → 頭 → 头发物理骨链，腿上无骨。
+        self.features = {
+            "root": make_feature("root", children=["pelvis"], depth=0),
+            "pelvis": make_feature("pelvis", parent="root",
+                                   children=["spine_00"], depth=1),
+            "spine_00": make_feature("spine_00", parent="pelvis",
+                                     children=["spine_01"], depth=2),
+            "spine_01": make_feature("spine_01", parent="spine_00",
+                                     children=["neck_01"], depth=3),
+            "neck_01": make_feature("neck_01", parent="spine_01",
+                                    children=["head"], depth=4),
+            "head": make_feature("head", parent="neck_01",
+                                 children=["hair_Root"], depth=5),
+            "hair_Root": make_feature("hair_Root", parent="head",
+                                      children=["hair_F_physics_01"],
+                                      depth=6),
+            "hair_F_physics_01": make_feature("hair_F_physics_01",
+                                              parent="hair_Root",
+                                              children=["hair_F_physics_02"],
+                                              depth=7),
+            "hair_F_physics_02": make_feature("hair_F_physics_02",
+                                              parent="hair_F_physics_01",
+                                              depth=8),
+        }
+
+    def _candidates(self):
+        """锚点字段的候选是颈/頭，腿字段的候选全是头发骨。"""
+        return {
+            "neck_bone": [{"field": "neck_bone", "bone": "neck_01",
+                           "score": 0.886}],
+            "head_bone": [{"field": "head_bone", "bone": "head",
+                           "score": 0.862}],
+            "left_calf_bone": [
+                {"field": "left_calf_bone", "bone": "hair_F_physics_01",
+                 "score": 0.575},
+                {"field": "left_calf_bone", "bone": "hair_F_physics_02",
+                 "score": 0.420},
+            ],
+        }
+
+    def _ctx_with_forbidden(self, candidates=None, features=None):
+        import mapping_solve as solve_mod
+        features = features if features is not None else self.features
+        ctx = make_ctx(features)
+        forbidden, leg_ancestors = solve_mod._build_leg_forbidden(
+            candidates if candidates is not None else self._candidates(),
+            features, ctx)
+        ctx["leg_forbidden_bones"] = forbidden
+        ctx["leg_ancestor_bones"] = leg_ancestors
+        return ctx
+
+    def test_forbidden_set_built_from_candidates_not_assignments(self):
+        """禁区由锚点候选的后代构建，与当前赋值无关。"""
+        import mapping_solve as solve_mod
+        forbidden, _leg_ancestors = solve_mod._build_leg_forbidden(
+            self._candidates(), self.features, make_ctx(self.features))
+        # 颈/頭及其后代（头发物理骨链）全在禁区里
+        for name in ("neck_01", "head", "hair_Root", "hair_F_physics_01",
+                     "hair_F_physics_02"):
+            self.assertIn(name, forbidden, name)
+        # 禁区根骨自身也在内（腿骨挂不到颈骨上）
+        self.assertIn("neck_01", forbidden)
+        # 骨盆与脊柱不在禁区（腿本来就该挂在这一侧）
+        for name in ("pelvis", "spine_00", "spine_01"):
+            self.assertNotIn(name, forbidden, name)
+
+    def test_leg_rejected_even_when_anchor_not_assigned(self):
+        """关键回归：锚点字段**尚未赋值**时，腿字段仍不得取禁区内的骨。
+
+        这正是原实现的漏洞——禁区依赖「锚点字段此刻填了什么」，
+        求解器只要把锚点留空就能绕开。
+        """
+        ctx = self._ctx_with_forbidden()
+        empty = {}
+        self.assertFalse(
+            core.chain_ok("left_calf_bone", "hair_F_physics_01",
+                          empty, self.features, ctx),
+            "锚点字段留空时禁区必须仍然生效")
+
+    def test_leg_verdict_independent_of_assignment_order(self):
+        """腿字段的裁决不随赋值顺序变化。"""
+        ctx = self._ctx_with_forbidden()
+        without_anchor = core.chain_ok(
+            "left_calf_bone", "hair_F_physics_01", {},
+            self.features, ctx)
+        with_anchor = core.chain_ok(
+            "left_calf_bone", "hair_F_physics_01",
+            {"neck_bone": {"bone": "neck_01"}}, self.features, ctx)
+        self.assertEqual(without_anchor, with_anchor)
+        self.assertFalse(with_anchor)
+
+    def test_anchor_not_rejected_by_descendant_hair_bone(self):
+        """正确的颈骨不能因为「后代里有头发骨」被否决。
+
+        原实现里反向校验（锚点自查）用的是「已赋值的腿字段的骨」，
+        于是头发骨一旦填进腿字段，颈骨就被连带毙掉。
+        """
+        ctx = self._ctx_with_forbidden()
+        # 模拟最坏情形：腿字段已经拿到头发骨（错误的旧赋值）
+        assignments = {"left_calf_bone": {"bone": "hair_F_physics_01"}}
+        self.assertTrue(
+            core.chain_ok("neck_bone", "neck_01", assignments,
+                          self.features, ctx),
+            "颈骨不该被自己后代里的头发骨否决")
+
+    def test_anchor_still_rejects_real_descendant_leg_bone(self):
+        """反向校验不能被整个废掉：真腿骨挂在候选锚点之下时仍要否决。
+
+        构造：neck_01 下挂了一根真 left_thigh —— 这在解剖上是错的，
+        说明这根「颈骨」其实是骨盆/躯干骨，不能当颈用。
+        """
+        features = dict(self.features)
+        features["neck_01"].children = ["head", "LeftThigh"]
+        features["LeftThigh"] = make_feature(
+            "LeftThigh", parent="neck_01", children=["LeftCalf"], depth=5)
+        features["LeftCalf"] = make_feature("LeftCalf", parent="LeftThigh",
+                                            depth=6)
+        # 「可信腿候选」必须达到置信度阈值，才会进祖先集合。
+        candidates = self._candidates()
+        candidates["left_thigh_bone"] = [
+            {"field": "left_thigh_bone", "bone": "LeftThigh", "score": 0.80},
+        ]
+        ctx = self._ctx_with_forbidden(candidates, features)
+        assignments = {"left_thigh_bone": {"bone": "LeftThigh"}}
+        self.assertFalse(
+            core.chain_ok("neck_bone", "neck_01", assignments, features, ctx),
+            "颈骨下面挂着真大腿时，这根骨不该被当成颈")
+
+    def test_low_score_anchor_not_used_as_forbidden_root(self):
+        """置信度不足的锚点候选不划禁区（宁可放过，不可错杀）。"""
+        import mapping_solve as solve_mod
+        candidates = {
+            "neck_bone": [{"field": "neck_bone", "bone": "neck_01",
+                           "score": 0.40}],
+        }
+        forbidden, _leg_ancestors = solve_mod._build_leg_forbidden(
+            candidates, self.features, make_ctx(self.features))
+        self.assertNotIn("hair_F_physics_01", forbidden)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -181,6 +181,34 @@ def _ancestor_set(features, name):
 
 
 
+def _descendant_set(features, name):
+    """骨的全部后代（含子、孙…），带缓存。
+
+    与 `_ancestor_set` 对称：链_ok 的双向校验需要「这根骨下面挂着谁」，
+    逐次现走子树在大骨架（DNF 715 骨）上太慢，故同样按 features 缓存。
+    """
+    key = id(features)
+    entry = _ANCESTOR_CACHE.get(key)
+    if entry is None or entry[0] is not features:
+        _ANCESTOR_CACHE.clear()
+        entry = (features, {})
+        _ANCESTOR_CACHE[key] = entry
+    cache = entry[1]
+    hit = cache.get(("desc", name))
+    if hit is None:
+        result = set()
+        stack = list(features[name].children) if name in features else []
+        while stack:
+            current = stack.pop()
+            if current in result or current not in features:
+                continue
+            result.add(current)
+            stack.extend(features[current].children)
+        hit = cache[("desc", name)] = frozenset(result)
+    return hit
+
+
+
 def height_order_ok(field, bone, assignments, features, ctx):
     """中心骨的高度序是否成立：上侧字段的骨必须高于下侧字段的骨。
 
@@ -257,17 +285,42 @@ def chain_ok(field, bone, assignments, features, ctx=None):
     # 否决。而 mixamorig 的 `Hips` 在拓扑上与它们完全同构（既挂腿又挂脊柱），
     # 纯拓扑无法区分「骨盆被误当上半身」与「腿根本来就挂在脊柱骨上」，
     # 故这条只锚定不可能有歧义的头颈与上肢。
+    #
+    # 关键：判据只认「锚点骨自身的祖先链」，不认「对方字段此刻填了什么」。
+    # 若反过来依赖对方的赋值（腿自查看锚点字段、锚点自查看腿字段），
+    # 判定结果就取决于赋值顺序，求解器能靠「把锚点字段留空」绕开禁区：
+    # 锚点一空，禁区消失，头发骨立刻能填进腿字段。实测 HOK_Jing
+    # （SK_010250100029.ao）就是这样：hair_F_physics_* 被当成小腿，
+    # 而正确的 neck_01 因为「是那根头发骨的祖先」被反向否决 → 颈骨空 →
+    # 上半身主链推导整段跳过 → 上半身2/3/4 全空（filled 11→8）。
+    #
+    # 故这里用「锚点候选骨」预先算好的后代集合：一旦某根骨被确认为
+    # 颈/頭/肩/上臂/小臂/手，它的整棵子树就是禁区，与字段是否已赋值无关。
+    # 禁区集合在 _build_candidates 之后构建（需要各字段的候选池）。
+    #
+    # 反向校验（锚点自查）同样只看预计算的集合，不看 assignments：
+    # 「这根锚点候选骨是某根**可信腿候选**的祖先」——说明它其实是
+    # 骨盆/躯干骨（腿挂在它之下），不该当颈/頭/肩/臂/手用。
+    # 两个方向用的是同一份候选池，判据完全对称，且都与赋值顺序无关。
     if field in LEG_FIELDS:
         ancestors = _ancestor_set(features, bone)
-        for anchor in UPPER_ANCHOR_FIELDS:
-            entry = assignments.get(anchor)
-            if entry is not None and entry["bone"] in ancestors:
+        forbidden = (ctx or {}).get("leg_forbidden_bones") or ()
+        for fb in forbidden:
+            if fb in ancestors:
                 return False
     elif field in _UPPER_ANCHOR_FIELD_SET:
-        for leg_field in LEG_FIELDS:
-            entry = assignments.get(leg_field)
-            if entry is not None and _is_ancestor(features, bone, entry["bone"]):
-                return False
+        # 锚点字段自查：这根候选骨不能是可信腿候选的祖先。
+        # 「可信」= 腿字段候选分达到 CONFIDENCE_THRESHOLD（低分候选只是
+        # 位置凑数，不能拿它否定一根正确的颈骨——宁可放过不可错杀）。
+        #
+        # 早期版本查的是「已赋值的腿字段的骨」，那有两个问题：
+        # ① 依赖赋值顺序（腿字段先填就查得到，锚点字段先填就查不到）；
+        # ② 错的腿骨会污染正确锚点——HOK_Jing 实测腿字段拿到
+        #    `hair_F_physics_01`，反向把正确的 `spine_00` 一起毙掉。
+        # 改成查预计算的「可信腿候选祖先集」后，两个问题同时消失。
+        leg_ancestors = (ctx or {}).get("leg_ancestor_bones") or ()
+        if bone in leg_ancestors:
+            return False
     if ctx is not None and not height_order_ok(field, bone, assignments,
                                               features, ctx):
         return False
@@ -1242,6 +1295,12 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
                          up_axis, side_axis, stats)
     candidates, best_scores, spare_candidates = _build_candidates(
         field_order, features, ctx)
+    # 腿/脚禁区：头颈链与上肢链锚点骨的全部后代 + 可信腿候选的祖先集。
+    # 两者都只看候选池，与赋值顺序无关。必须在候选生成之后构建
+    #（要用各字段的候选池），且早于回溯（约束要生效）。
+    forbidden, leg_ancestors = _build_leg_forbidden(candidates, features, ctx)
+    ctx["leg_forbidden_bones"] = forbidden
+    ctx["leg_ancestor_bones"] = leg_ancestors
     prefilled = _prefill_fingers(field_order, features, candidates, ctx)
     # 上半身2~5 不参与回溯（只走拓扑推导），避免抢走真实骨
     match_fields = [f for f in field_order if f not in NO_AUTO_MATCH_FIELDS]
@@ -1533,6 +1592,58 @@ def _build_candidates(field_order, features, ctx):
         spare_candidates[field] = (field_candidates[:MAX_CANDIDATES]
                                    + field_spares[:MAX_CANDIDATES])
     return candidates, best_scores, spare_candidates
+
+
+def _build_leg_forbidden(candidates, features, ctx):
+    """构建腿/脚相关的两个预计算集合（都与赋值顺序无关）。
+
+    返回 (禁区骨集合, 可信腿骨祖先集合)：
+
+    ① **禁区骨** = 头颈链与上肢链锚点骨的全部后代。腿字段的候选若
+       落在禁区里，说明它挂在头/头发/手臂/袖子之下 → 否决。
+
+    ② **可信腿骨祖先集合** = 各腿字段**高置信候选**的全部祖先。
+       锚点字段的候选若落在这个集合里，说明这根「锚点骨」其实是
+       骨盆/躯干骨（腿挂在它之下），不该当颈/頭/肩/臂/手用 → 否决。
+
+    两个集合都只看**候选池**，不看当前赋值，故与求解顺序无关。
+
+    为什么必须与赋值顺序无关：禁区若依赖「对方字段此刻填了什么」，
+    求解器就能靠「把锚点字段留空」绕开它——锚点一空，禁区消失，
+    头发骨立刻能填进腿字段。实测 HOK_Jing（SK_010250100029.ao）就是
+    这样：hair_F_physics_* 填进 left_calf/right_calf/toe，而正确的
+    neck_01 因为「是那根头发骨的祖先」被反向否决 → 颈骨空 →
+    上半身主链推导整段跳过 → 上半身2/3/4 全空（filled 11→8）。
+
+    锚点骨的选择：每个锚点字段取分数达到 CONFIDENCE_THRESHOLD 的候选。
+    分数低说明该字段本身就没把握（纯几何推出来的），此时用它划禁区
+    会误伤真腿——故只取达标的锚点候选，宁可放过不可错杀。
+    同理，可信腿骨也只取达标的候选：低分腿候选只是位置凑数，
+    不能拿它否定一根正确的颈骨。
+    """
+    forbidden = set()
+    for field in UPPER_ANCHOR_FIELDS:
+        field_candidates = candidates.get(field) or []
+        for cand in field_candidates:
+            if cand["score"] < CONFIDENCE_THRESHOLD:
+                continue
+            root = cand["bone"]
+            if root not in features:
+                continue
+            forbidden.add(root)
+            forbidden.update(_descendants(features, root))
+    # 可信腿候选的祖先集合：这些骨是「腿挂在它之下」的躯干/骨盆骨。
+    leg_ancestors = set()
+    for field in LEG_FIELDS:
+        field_candidates = candidates.get(field) or []
+        for cand in field_candidates:
+            if cand["score"] < CONFIDENCE_THRESHOLD:
+                continue
+            bone = cand["bone"]
+            if bone not in features:
+                continue
+            leg_ancestors.update(_ancestor_set(features, bone))
+    return frozenset(forbidden), frozenset(leg_ancestors)
 
 
 def _prefill_fingers(field_order, features, candidates, ctx):
