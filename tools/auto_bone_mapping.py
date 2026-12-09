@@ -625,6 +625,99 @@ def _frame_bones(armature, bones):
     return primary if len(primary) >= 8 else bones
 
 
+def _precollect_weight_sums(armature, bones):
+    """轻量预扫描：只统计每根骨的蒙皮权重总和，供身高标定使用。
+
+    与完整 `_collect_skin_data` 用同一批网格（绑定网格 + 顶点组撞名
+    的未绑定网格），但只读顶点组索引与权重，不做坐标变换、接缝、
+    包络与直方图——那些都需要 span，而 span 正是本函数要帮着定准的。
+
+    返回 {骨名: 权重和}。没有蒙皮时返回空表，此时身高标定退回原判据。
+    """
+    names = [b.name for b in bones]
+    name_index = {name: i for i, name in enumerate(names)}
+    sums = [0.0] * len(names)
+    bound = _bound_meshes(armature)
+    meshes = list(bound) + [m for m in _unbound_skin_meshes(name_index)
+                            if m not in bound]
+    for mesh_obj in meshes:
+        mesh = mesh_obj.data
+        if not mesh.vertices or not mesh_obj.vertex_groups:
+            continue
+        lookup = np.full(len(mesh_obj.vertex_groups), -1, dtype=np.int64)
+        for idx, group in enumerate(mesh_obj.vertex_groups):
+            hit = name_index.get(group.name)
+            if hit is not None:
+                lookup[idx] = hit
+        if not (lookup >= 0).any():
+            continue
+        _vids, gids, weights = _flat_vertex_groups(mesh)
+        mapped = lookup[np.clip(gids, 0, len(lookup) - 1)]
+        ok = mapped >= 0
+        if not ok.any():
+            continue
+        per_bone = np.bincount(mapped[ok], weights=weights[ok],
+                               minlength=len(names))
+        for i, value in enumerate(per_bone):
+            sums[i] += float(value)
+    return {name: weight for name, weight in zip(names, sums) if weight > 0}
+
+
+# 身高标定用「带蒙皮权重的骨」界定身体范围，明显超出这个范围、又完全
+# 不带权重的孤立骨视为挂点道具，不参与身高标定。
+# 5% 身高是保守阈值：正常骨（含头顶呆毛、裙摆）都在带权重骨的范围内或
+# 仅略微超出；只有 rig-properties 这类属性骨才远离身体（实测超出 35%）。
+_HEIGHT_OUTLIER_MARGIN = 0.05
+
+
+def _exclude_weightless_height_props(bones, up_axis, weight_sums):
+    """身高标定前排除身体范围外的零权重挂点骨，避免 span 被撑大。
+
+    Rigify 的 `rig-properties` 是一根零权重属性骨，挂在根控制器下、
+    位置在头顶上方（实测 10.79 而带权重的身体顶只有 7.99）。若拿它
+    标定身高，所有归一化高度被压低 ~26%，头/肩/上半身的权重高度带
+    覆盖率跌破阈值而被整列否决——四肢正常、中心骨全空。
+
+    判据用**真实蒙皮权重**界定身体范围（几何猜测会误伤道具书这类
+    合法小骨架）：
+      ① 先算出所有带权重骨在高度轴上的 min/max = 身体范围；
+      ② 骨的高度超出身体范围至少 5% 身高（明显脱离身体，而非刚好
+         在边界外的脚趾/发梢）；
+      ③ 自身无蒙皮权重。
+
+    只有「明显超出身体范围 + 零权重」两条同时满足才排除。全身无蒙皮
+    （纯 rig / 单元测试）时 weight_sums 为空，直接返回原列表。
+    """
+    if len(bones) < 12 or not weight_sums:
+        return bones
+    weighted = [b.head_local[up_axis] for b in bones
+                if weight_sums.get(b.name, 0.0) > 0]
+    if not weighted:
+        return bones
+    body_lo, body_hi = min(weighted), max(weighted)
+    margin = (body_hi - body_lo) * _HEIGHT_OUTLIER_MARGIN
+    if margin <= 0:
+        return bones
+    # 只排除「高于身体顶部、且零权重」的最高一根。
+    #
+    # 为什么不排底部：脚下的根骨（Dummy_Root / Bip001 的 root）与脚趾
+    # 末端常常零权重但在身体范围内或略低，排掉它们会把 z_min 抬高，
+    # 全身归一化全错（实测 WhiteSnow 主骨架 35/35 → 35/31）。
+    # 为什么只排一根：零权重骨常成排出现（眉毛、眼睛、发梢），批量
+    # 排除会误伤合法骨（实测 Genesis 8 Female 被排除 21 根）。
+    # 为什么要求「明显高于身体顶」：头顶装饰/呆毛也在高处，但它们
+    # 紧贴身体顶部；只有属性骨（rig-properties，实测高出身体 35%
+    # 身高）才明显脱离。margin 已取 5% 身高作保守门槛。
+    above = [b for b in bones
+             if b.head_local[up_axis] > body_hi + margin
+             and weight_sums.get(b.name, 0.0) <= 0]
+    if not above:
+        return bones
+    top = max(above, key=lambda b: b.head_local[up_axis])
+    kept = [b for b in bones if b.name != top.name]
+    return kept if len(kept) >= 12 else bones
+
+
 def build_features(armature):
     """返回 (features, span, diagonal, z_min, up_axis)。"""
     bones = [b for b in armature.data.bones if b.name]
@@ -656,6 +749,13 @@ def build_features(armature):
         # 这两条弱判据可靠。解析不出人形再退回原判据，保持原有行为。
         geo = _geo_up_axis(frame_bones)
         up_axis = geo[0] if geo is not None else _pick_up_axis(frame_bones)
+    # 身高标定排除身体范围外的零权重挂点骨（Rigify 的 rig-properties 等）：
+    # 先轻量扫一遍顶点组拿蒙皮权重（只需组索引与权重，不需要 span），
+    # 用它界定身体范围再定 span。必须在 up_axis 确定之后做。
+    # 只影响 span/z_min 的标定，不删 bone、不影响 features 与后续求解。
+    weight_sums = _precollect_weight_sums(armature, frame_bones)
+    frame_bones = _exclude_weightless_height_props(
+        frame_bones, up_axis, weight_sums)
     up_values = [b.head_local[up_axis] for b in frame_bones]
     z_min, z_max = min(up_values), max(up_values)
     span = z_max - z_min

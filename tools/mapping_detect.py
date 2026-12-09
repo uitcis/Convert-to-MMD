@@ -1430,21 +1430,47 @@ def _snap_region_points(features, regions, height, up_axis, side_axis, midline):
             continue
         feature = features[name]
         offset = feature.head[side_axis] - midline
-        if abs(offset) < height * 0.015:
-            continue
-        expected = "left" if offset > 0 else "right"
-        best_key, best_distance = None, None
-        for group in ("arm", "leg"):
-            key = group + "_" + expected
-            distance = min((math.dist(feature.head, point)
-                            for point in seeds[key]), default=None)
-            if distance is not None and (best_distance is None
-                                         or distance < best_distance):
-                best_key, best_distance = key, distance
-        if best_key is not None and best_distance <= tolerance:
-            group, _side = best_key.split("_", 1)
-            regions[group][expected].add(name)
-            all_limb.add(name)
+        # 中轴附近的骨默认留给躯干（避免颈/胸被吸进肩域）。但锁骨内端
+        # 本来就贴着中轴：它与臂域种子的 head 完全重合（Rigify 的
+        # DEF/ORG/bn 三套肩骨 head 相同），只是因为 x 小于 1.5% 身高
+        # 被这条挡住，导致肩字段整列空。若该骨离某个臂域种子极近
+        # （远小于常规吸附容差），说明它就是同一关节的另一套骨，
+        # 允许吸附；颈/胸离肩种子远，不会被误收。
+        on_midline = abs(offset) < height * 0.015
+        if on_midline:
+            # 中轴骨不能用 offset 符号定左右：左右肩内端都在中轴附近，
+            # 符号会把右肩吸进左臂域（实测 right_upper_arm 拿到
+            # bn_upperarm01.L，整条右臂串到左侧）。改按「离哪侧种子更近」。
+            candidates = []
+            for group in ("arm", "leg"):
+                for side in ("left", "right"):
+                    key = group + "_" + side
+                    distance = min((math.dist(feature.head, point)
+                                    for point in seeds[key]), default=None)
+                    if distance is not None:
+                        candidates.append((distance, key))
+            if not candidates:
+                continue
+            best_distance, best_key = min(candidates)
+            # 只有几乎与某个域重合才豁免中轴保护，颈/胸不会被误收
+            # （它们离肩种子远，实测 0.88 身高 vs 容差 0.16）。
+            if best_distance > tolerance * 0.1:
+                continue
+        else:
+            expected = "left" if offset > 0 else "right"
+            best_key, best_distance = None, None
+            for group in ("arm", "leg"):
+                key = group + "_" + expected
+                distance = min((math.dist(feature.head, point)
+                                for point in seeds[key]), default=None)
+                if distance is not None and (best_distance is None
+                                             or distance < best_distance):
+                    best_key, best_distance = key, distance
+            if best_key is None or best_distance > tolerance:
+                continue
+        group, side = best_key.split("_", 1)
+        regions[group][side].add(name)
+        all_limb.add(name)
     return all_limb
 
 
