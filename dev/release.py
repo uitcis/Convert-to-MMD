@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -229,12 +230,6 @@ def get_release_by_tag(owner, repo, tag, token):
     return d if st == 200 and isinstance(d, dict) and d.get("id") else None
 
 
-def delete_release(owner, repo, rel_id, token):
-    st, d = api("DELETE", f"/repos/{owner}/{repo}/releases/{rel_id}", token)
-    if st >= 400:
-        log(f"[warn] 删除旧 Release {rel_id} 未成功（HTTP {st}），继续：{d}")
-
-
 def upload_asset(owner, repo, rel_id, zip_path, token):
     # 先删同名附件（Gitee 不允许同名重复上传）
     st, assets = api("GET", f"/repos/{owner}/{repo}/releases/{rel_id}/assets", token)
@@ -334,14 +329,17 @@ def main():
     require(st, me, "校验令牌")
     log(f"[info] 令牌身份：{me.get('login')}")
 
-    # 清理已存在的 Release（tag 删除会级联删，但这里显式兜底）
-    old = get_release_by_tag(owner, repo, tag, token)
-    if old:
-        log(f"[gitee] 发现旧 Release id={old['id']}，删除")
-        delete_release(owner, repo, old["id"], token)
-
-    # 重建附注 tag（先删旧的，因为轻量 tag 无法补 message）
+    # 删 tag 会级联删掉该 tag 下的 Release，所以只需删 tag，不要再单独删 Release。
+    # （曾因「删 Release + 删 tag」两次删除叠加产生时序竞争，把随后新建的 Release 也清掉。）
     delete_tag(tag)
+    # 等待删除落地：确认远端 tag 与 Release 都消失
+    for i in range(15):
+        if not remote_tag_exists(tag) and not get_release_by_tag(owner, repo, tag, token):
+            break
+        time.sleep(1)
+    log("[gitee] 旧 tag / Release 已清除")
+
+    # 重建附注 tag（轻量 tag 无法补 message）
     create_annotated_tag(tag, sha, body_text)
 
     # 创建 Release
@@ -356,6 +354,16 @@ def main():
     require(st, d, "创建 Release")
     rel_id = d.get("id")
     log(f"[gitee] 已创建 Release id={rel_id}  tag={d.get('tag_name')}")
+
+    # 等待 Release 持久化：确认按 tag 能查到且 id 一致，再传附件
+    for i in range(15):
+        persisted = get_release_by_tag(owner, repo, tag, token)
+        if persisted and persisted.get("id") == rel_id:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"Release {rel_id} 创建后未能持久化，停止（未上传附件）")
+    log(f"[gitee] Release {rel_id} 已持久化")
 
     # 上传附件
     st, d = upload_asset(owner, repo, rel_id, zip_path, token)
