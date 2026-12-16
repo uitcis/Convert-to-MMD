@@ -18,3 +18,4 @@
 ### 兼容性
 
 - 仍支持 Blender 4.0 及以上；本次只调整自动映射的判定逻辑，界面与操作步骤不变
+- 发行包：`Convert-to-MMD-V1.10.zip`，zip 内顶层目录为 `Convert-to-MMD/`，可直接通过 Blender 的「从磁盘安装」使用
