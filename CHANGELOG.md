@@ -21,3 +21,4 @@
 - 发行包：`Convert-to-MMD-V1.10.zip`，zip 内顶层目录为 `Convert-to-MMD/`，可直接通过 Blender 的「从磁盘安装」使用
 - 下载时请选 `Convert-to-MMD-V1.10.zip`；同页的 `V1.10.zip` / `V1.10.tar.gz` 是 Gitee 自动生成的源码归档，不是插件包
 - 发行包只含插件运行所需文件，不含 `dev/` 测试脚本与 `.workflow/` 流水线配置
+- 标签 `V1.10` 为附注标签，标签说明与下方发布正文均为本更新日志全文
