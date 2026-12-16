@@ -7,8 +7,9 @@
 #       当版本标识，提交说明带任何描述文字（含空格）都会生成非法 tag，
 #       也会让附件名带空格导致发行失败。
 # CHANGELOG 约定：每次发版只保留当前版本条目，旧条目不要堆叠。
-# 版本号：__init__.py 的 bl_info.version 长期为 (2, 6)，与 CHANGELOG
-#         的 1.x 发版标签是两套编号，不要擅自同步。
+# 版本号：__init__.py 的 bl_info.version 已与 CHANGELOG 版本条目对齐
+#         （如 CHANGELOG 的 [1.10] 对应 bl_info.version=(1,10,0)），
+#         发版时两处必须同步更新。
 # 发行包命名：Convert-to-MMD-<提交说明>.zip，如 Convert-to-MMD-V1.5.zip；
 #             zip 内顶层目录为 Convert-to-MMD/，符合 Blender 插件安装结构；
 #             排除 __pycache__、.workflow、.workbuddy、验证截图等非插件内容。
