@@ -20,3 +20,4 @@
 - 仍支持 Blender 4.0 及以上；本次只调整自动映射的判定逻辑，界面与操作步骤不变
 - 发行包：`Convert-to-MMD-V1.10.zip`，zip 内顶层目录为 `Convert-to-MMD/`，可直接通过 Blender 的「从磁盘安装」使用
 - 下载时请选 `Convert-to-MMD-V1.10.zip`；同页的 `V1.10.zip` / `V1.10.tar.gz` 是 Gitee 自动生成的源码归档，不是插件包
+- 发行包只含插件运行所需文件，不含 `dev/` 测试脚本与 `.workflow/` 流水线配置
