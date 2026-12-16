@@ -2,7 +2,34 @@
 
 **这个目录不属于 Blender 插件本体，不会被打进发行包。**
 
-发行流水线（`.workflow/发行.yml`）按白名单复制 `__init__.py properties.py ui_panel.py
+## 发版（不依赖流水线，也不需要记步骤）
+
+`dev/release.py` 是唯一的发版入口，纯 Python 标准库实现，把以前流水线的全部步骤固化在脚本里。
+Gitee 流水线 `release@gitee` 插件的发布授权已失效（报 `you don't have permission to get release`），
+**不要再依赖流水线发版**，直接跑本脚本：
+
+```bash
+python dev/release.py --dry-run   # 先演练：只解析版本 + 打包，不碰远端
+python dev/release.py             # 正式发版：建附注 tag + Release + 上传附件，一条命令全做完
+```
+
+脚本自动完成（无需人工记忆任何端点或路径）：
+
+1. **发现令牌**，按序尝试：`--token` 参数 → 环境变量 `GITEE_TOKEN` → `git credential`
+   （本机 `git push` 能成功就说明此处有）→ `~/.gitee_token` 文本文件。都不用就把令牌写死。
+2. **解析版本**：读 `CHANGELOG.md` 第一个 `## [x.y]` 条目得到版本号与 tag（`V<x.y>`）。
+3. **打包**：按与旧流水线相同的白名单生成 `dev/_release/Convert-to-MMD-V<x.y>.zip`，
+   zip 顶层目录 `Convert-to-MMD/`，可直接用 Blender「从磁盘安装」。
+4. **重建附注 tag**：tag 说明 = CHANGELOG 全文（因此标签页能看到更新日志；轻量 tag 不行）。
+5. **创建 Release**：发布正文 = CHANGELOG 全文。
+6. **上传附件**：同名附件先删再传，可重复运行，结果一致（幂等）。
+
+发版前只需做一件事：把 `CHANGELOG.md` 改成当前版本内容并提交（即「两次提交」中的纯版本号提交），
+脚本只读取、不修改、不提交 CHANGELOG。可选 `--version V1.11` 显式指定版本。
+
+---
+
+原流水线按白名单复制 `__init__.py properties.py ui_panel.py
 bone_map_and_group.py bone_utils.py encoding_patch.py operators presets tools
 README.md LICENSE CHANGELOG.md`，`dev/` 不在其中，所以这里放什么都不影响安装包体积。
 
