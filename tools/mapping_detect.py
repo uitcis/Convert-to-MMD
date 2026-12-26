@@ -57,6 +57,35 @@ FIVE_LINE_MIN_SIZE = 2        # 一条肢体链至少几根骨
 FIVE_LINE_MIN_LENGTH = 0.05   # 肢体链最短长度（占身高），过滤碎发/装饰
 
 
+def height_basis(features, up_axis=2):
+    """骨架高度基准 (low, high, span)：排除身体范围外的零权重装饰骨。
+
+    与 build_features 的身高标定同一口径（带权重骨界定身体范围、身体顶
+    上方 5% 之外的零权重骨不参与），否则检测函数各自用全骨 min/max 会被
+    挂点/花枝类装饰骨撑大基准：踏雪寻梅的 Recall_* 零权重花枝把原始高度
+    从 2.24 撑到 3.63，手臂/姿态的阈值（按身高百分比）全部失准，域划分
+    退回宽松分支、腿域消失，脚趾字段被裙摆骨顶替。
+    无蒙皮数据（纯 rig / 单元测试）时退回全骨范围，与原行为一致。
+    """
+    heads = [(feature.head[up_axis],
+              float(getattr(feature, "weight_sum", 0.0) or 0.0))
+             for feature in features.values()]
+    if not heads:
+        return 0.0, 0.0, 0.0
+    low, high = min(h[0] for h in heads), max(h[0] for h in heads)
+    weighted = [value for value, weight in heads if weight > 0]
+    if weighted:
+        body_lo, body_hi = min(weighted), max(weighted)
+        margin = (body_hi - body_lo) * 0.05
+        if margin > 0:
+            threshold = body_hi + margin
+            kept = [value for value, weight in heads
+                    if weight > 0 or value <= threshold]
+            if kept:
+                low, high = min(kept), max(kept)
+    return low, high, max(high - low, 1e-9)
+
+
 def detect_five_lines(features, up_axis=2, side_axis=0):
     """把骨架解析成「脊柱 + 双臂 + 双腿」五条线。
 
@@ -86,9 +115,7 @@ def detect_five_lines(features, up_axis=2, side_axis=0):
     if not spine:
         return result
     spine_set = set(spine)
-    up_values = [feature.head[up_axis] for feature in features.values()]
-    z_low, z_high = min(up_values), max(up_values)
-    span = max(z_high - z_low, 1e-9)
+    z_low, z_high, span = height_basis(features, up_axis)
     midline = _median([features[name].head[side_axis] for name in spine])
     result.update(spine=spine, midline=midline, span=span)
 
@@ -280,8 +307,7 @@ def detect_side_axis(features, up_axis=None, span=None):
     # 第一优先级：网格接缝双手掌。span 没传时按骨 head 分布粗算。
     if features and up_axis is not None:
         if span is None:
-            values = [f.head[up_axis] for f in features.values()]
-            span = max(values) - min(values) if values else 0.0
+            span = height_basis(features, up_axis)[2]
         if span > 0:
             palm_axis, _palms = detect_side_axis_by_palms(
                 features, span, up_axis)
@@ -500,7 +526,11 @@ def detect_spine_chain(features, up_axis=2):
 
     # 从「子树最深」的根骨出发：多根骨架里，真正的身体根能一直延伸到
     # 末梢，占位空骨下面什么都没有。平手时取最低的（身体根通常贴地）。
-    current = max(roots, key=lambda n: (subtree_info(n)[1],
+    # 先看子树里有没有蒙皮权重：装饰/挂点根的零权重子树也可以很深
+    # （踏雪寻梅的 Recall_* 花枝 11 节、比身体链还深一层），只按深度会
+    # 把整条脊柱链判到花枝上，首/頭/上半身因「不在脊柱链」全部落空。
+    current = max(roots, key=lambda n: (subtree_weight(n) > 0,
+                                        subtree_info(n)[1],
                                         -features[n].head[up_axis]))
     chain = set()
     seen = set()
@@ -887,9 +917,7 @@ def detect_posture(features, span, up_axis=2, side_axis=None):
     """
     if not features or span <= 0:
         return POSTURE_UNKNOWN, "无骨骼"
-    values = [feature.head[up_axis] for feature in features.values()]
-    low, high = min(values), max(values)
-    height = high - low
+    low, high, height = height_basis(features, up_axis)
     if height <= 1e-9:
         return POSTURE_UNKNOWN, "高度为零"
     hip, roots = _find_hip(features, up_axis, low, height, side_axis)
@@ -1311,9 +1339,7 @@ def regions_from_bottom_up(features, up_axis=2, side_axis=0, midline=None):
     """
     if not features:
         return None
-    values = [feature.head[up_axis] for feature in features.values()]
-    low, high = min(values), max(values)
-    height = high - low
+    low, high, height = height_basis(features, up_axis)
     if height <= 1e-9:
         return None
     if midline is None:
@@ -1367,9 +1393,7 @@ def parse_bottom_up(features, up_axis=2, side_axis=0, midline=None):
     """
     if not features:
         return None
-    values = [feature.head[up_axis] for feature in features.values()]
-    low, high = min(values), max(values)
-    height = high - low
+    low, high, height = height_basis(features, up_axis)
     if height <= 1e-9:
         return None
     if side_axis is None:
@@ -1887,6 +1911,11 @@ PALM_Z_MAX = 0.90
 PALM_Z_PAIR_TOL = 0.15
 THUMB_OUTLIER_MIN = 0.05  # 拇指方向离群度下限
 THUMB_OUTLIER_RATIO = 1.8 # 拇指离群度至少是次大者的这么多倍
+# 零权重指链认领（`_adopt_zero_chains`）：拿同手已确认的带权指链当尺子。
+ZERO_CHAIN_LEN_MIN = 0.5    # 链长下限 / 已确认指链最短
+ZERO_CHAIN_LEN_MAX = 1.5    # 链长上限 / 已确认指链最长
+ZERO_CHAIN_GAP_RATIO = 4.5  # 指根距上限 / 已确认指根相邻间距中位数
+ZERO_CHAIN_THUMB_GAP_MIN = 1.25  # 拇指型候选的指根距下限（同中位数的倍数）
 
 _SEAM_OWNER = None
 _SEAM_VERTS = {}
@@ -2034,6 +2063,101 @@ def _side_chains(features, max_len, vcount, side_axis, sign):
                          if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2])
 
 
+def _adopt_zero_chains(features, palm, adj, owned, zero, max_len):
+    """从零权重候选链里认领真正漏绑权重的手指（形态一致性认领）。
+
+    判据全部用同手已确认的带权指链自校准，不设绝对尺寸——模型比例差得
+    远，同一只手内部却自洽：
+      - 链长落在已确认指链的 [0.5×最短, 1.5×最长] 量级内；
+      - 指根离最近已确认指根不超过「相邻指根间距中位数」的 4.5 倍
+        （实测拇指最大 3.44 倍；道具/辅助链如阿卡丽 Tag1 是 88 倍）；
+      - 方向与已确认主方向夹角不超过 FINGER_PARALLEL_DEG，或像拇指那样
+        离群（与 _order_by_seam 同款判据：离群度 >= THUMB_OUTLIER_MIN 且
+        >= THUMB_OUTLIER_RATIO×次大离群度，且指根距达到拇指量级）——
+        零权重的是拇指时单靠平行判据会误拒（对四指主方向可达 48°）；
+      - 指根落在 _hand_bounds 手部总盒里（与 _infer_hands_by_seam 的
+        后置过滤同一判据，提前到认领前，避免占位后被滤掉）；
+      - 有蒙皮包围盒数据时，指根与末节都要落在某个带权骨的皮肤盒内
+        （皮肤铺在那里、只是权重漏绑；不查 _hand_bounds 自己——卡莎
+        L_Thumb1 的末节就略在手部总盒外）。
+    多候选取贴合度最高（链长最接近中位数、根距最近）的前 room 条，
+    不按遍历顺序硬凑。
+    """
+    room = MMD_FINGER_COUNT - len(owned)
+    if room <= 0 or not zero:
+        return []
+    lens, roots, dirs = [], [], []
+    for chain in owned:
+        direction = _chain_head_dir(features, chain)
+        if direction is None:
+            return []
+        lens.append(sum(features[b].length for b in chain))
+        roots.append(features[chain[0]].head)
+        dirs.append(direction)
+    if len(roots) < 2 or max(lens) <= 1e-9:
+        return []
+    gaps = []
+    for i, root in enumerate(roots):
+        gaps.append(min(_vlen(_vsub(root, other))
+                        for j, other in enumerate(roots) if j != i))
+    gaps.sort()
+    med_gap = gaps[len(gaps) // 2]
+    if med_gap <= 1e-9:
+        return []
+    lens.sort()
+    med_len = lens[len(lens) // 2]
+    acc = [0.0, 0.0, 0.0]
+    for direction in dirs:
+        for axis in range(3):
+            acc[axis] += direction[axis]
+    main = _vunit(tuple(acc))
+    if main is None:
+        return []
+    devs = sorted((1.0 - _vdot(direction, main) for direction in dirs),
+                  reverse=True)
+    second_dev = devs[1]
+    hand_box = _hand_bounds(features, palm, adj, max_len)
+    boxes = _SEAM_BOUNDS if _SEAM_OWNER is features and _SEAM_BOUNDS else None
+    cos_parallel = math.cos(math.radians(FINGER_PARALLEL_DEG))
+    scored = []
+    for chain in zero:
+        root = features.get(chain[0])
+        tip = features.get(chain[-1])
+        if root is None or tip is None:
+            continue
+        direction = _chain_head_dir(features, chain)
+        if direction is None:
+            continue
+        length = sum(features[b].length for b in chain)
+        if not (lens[0] * ZERO_CHAIN_LEN_MIN
+                <= length <= lens[-1] * ZERO_CHAIN_LEN_MAX):
+            continue
+        gap = min(_vlen(_vsub(root.head, point)) for point in roots)
+        if gap > med_gap * ZERO_CHAIN_GAP_RATIO:
+            continue
+        dot = _vdot(direction, main)
+        dev = 1.0 - dot
+        thumb_like = (dev >= THUMB_OUTLIER_MIN
+                      and gap >= med_gap * ZERO_CHAIN_THUMB_GAP_MIN
+                      and (second_dev <= 1e-6
+                           or dev >= THUMB_OUTLIER_RATIO * second_dev))
+        if dot < cos_parallel and not thumb_like:
+            continue
+        if hand_box is not None and not _in_bounds(root.head, hand_box, 0.15):
+            continue
+        if boxes is not None and not any(
+                name not in chain
+                and _in_bounds(root.head, box, 0.15)
+                and _in_bounds(tip.tail, box, 0.15)
+                for name, box in boxes.items()):
+            continue
+        cost = (abs(length / med_len - 1.0)
+                + gap / (med_gap * ZERO_CHAIN_GAP_RATIO))
+        scored.append((cost, chain))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [chain for _cost, chain in scored[:room]]
+
+
 def _palm_by_seam(features, span, side_axis, sign, chains, vcount, adj):
     """用接缝覆盖挑手掌骨，返回 (手掌名, 接缝命中的链首, 归属链)。
 
@@ -2081,10 +2205,24 @@ def _palm_by_seam(features, span, side_axis, sign, chains, vcount, adj):
     owned = [chain for chain in chains if chain[0] in set(hit)]
     # 接缝只负责认手掌；链的归属按拓扑补齐——护手、拳套下面承重的手指
     # 与掌骨没有接缝，但确实挂在手掌下，漏掉会让指序整体错位。
-    topo = [tuple(chain) for chain in _collect_finger_chains(
-        features, features[palm], FINGER_LEN_RATIO * span)
-        if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2]
+    topo_all = [tuple(chain) for chain in _collect_finger_chains(
+        features, features[palm], FINGER_LEN_RATIO * span)]
+    topo = [chain for chain in topo_all
+            if sum(1 for b in chain if vcount.get(b, 0) > 0) >= 2]
     owned = _drop_suffix(owned + [chain for chain in topo if chain not in owned])
+    # 整条链零权重的指骨：官方模型偶尔漏绑一根手指的蒙皮权重（实测泳池
+    # 派对_菲奥娜的 R_Pinky1/2，皮肤顶点全并进了 R_Ring1）。手掌已经由接缝 +
+    # 带权指链确认；挂在掌下的零权重链是不是那条缺了权重的手指，不能按
+    # 「缺几条补几条」硬凑（辅助/道具链同样挂在掌下且长度合格：阿卡丽
+    # Tag1→Tag3 就是），要拿同手已确认的带权指链当尺子做形态一致性认领。
+    # 认领后 _roles_by_seam 照常定指序（全零权重时以链末节为末端）。
+    # 带权指链不足 3 条（没有锚点）或已满五指时不认领。
+    if 3 <= len(owned) < MMD_FINGER_COUNT:
+        zero = [chain for chain in topo_all
+                if chain not in owned
+                and not any(vcount.get(b, 0) > 0 for b in chain)]
+        owned = _drop_suffix(owned + _adopt_zero_chains(
+            features, palm, adj, owned, zero, FINGER_LEN_RATIO * span))
     return palm, hit, owned
 
 

@@ -114,6 +114,20 @@ class CommonNameTests(unittest.TestCase):
             score, why = core.name_contribution(field, name, stats)
             self.assertEqual(score, 0.40, (field, name, why))
 
+    def test_side_hip_alias_is_thigh_while_bare_hip_stays_waist(self):
+        """Riot/League 系 L_Hip/R_Hip 就是大腿骨；裸词 Hip 仍归腰。"""
+        stats = core.load_preset_stats()
+        for field, name in (("left_thigh_bone", "L_Hip"),
+                            ("right_thigh_bone", "R_Hip"),
+                            ("left_thigh_bone", "Hip_L"),
+                            ("right_thigh_bone", "RightHip")):
+            score, why = core.name_contribution(field, name, stats)
+            self.assertEqual(score, 0.40, (field, name, why))
+        # 冲突词主字段不变：腰拿裸词 Hip 精确档，Hips 仍是下半身
+        self.assertEqual(core.name_contribution("hip_bone", "Hip", stats)[0], 0.40)
+        self.assertEqual(core.name_contribution("hip_bone", "Hips", stats)[0], 0.25)
+        self.assertEqual(core.name_contribution("lower_body_bone", "Hips", stats)[0], 0.40)
+
     def test_fullwidth_digits_normalized(self):
         """全角数字骨骼名应归一化到半角，避免漏匹配。"""
         self.assertEqual(core._normalize("上半身２"), "上半身2")
@@ -284,6 +298,80 @@ class WeightGateTests(unittest.TestCase):
         self.assertFalse(
             core.weight_gate_violated("center_bone", feature, ctx))
 
+    def test_proportion_tolerant_torso_allows_leggy_rig(self):
+        """长腿风格化骨架：髋/上半身被抬到 0.73 以上，强语义骨自身仍贴带位。"""
+        ctx = self._ctx()
+        # 青钢影：Spine1 位于 0.767、权重顶点区间 0.766~0.844，与上半身
+        # 标准带位 0.40~0.72 零重叠；强语义名 + 骨位贴带 → 放行
+        spine1 = make_feature("Spine1", head=(0, 0, 5.0), z_pct=0.767,
+                              weight_sum=1.0,
+                              weight_hist=make_hist([(0.766, 0.844, 1.0)]))
+        self.assertFalse(
+            core.weight_gate_violated("upper_body_bone", spine1, ctx))
+        # 下半身同理：Pelvis 在 0.729，权重区间 0.641~0.766
+        pelvis = make_feature("Pelvis", head=(0, 0, 5.0), z_pct=0.729,
+                              weight_sum=1.0,
+                              weight_hist=make_hist([(0.641, 0.766, 1.0)]))
+        self.assertFalse(
+            core.weight_gate_violated("lower_body_bone", pelvis, ctx))
+
+    def test_proportion_tolerance_needs_strong_name(self):
+        """名字不命中字段语义时，比例容差不生效，仍按带位否决。"""
+        ctx = self._ctx()
+        feature = make_feature("Hair_Back01", head=(0, 0, 5.0), z_pct=0.76,
+                               weight_sum=1.0,
+                               weight_hist=make_hist([(0.76, 0.84, 1.0)]))
+        self.assertTrue(
+            core.weight_gate_violated("upper_body_bone", feature, ctx))
+
+    def test_proportion_tolerant_leg_root_only(self):
+        """大腿字段只放行腿域的根骨（腿根骨），不放行域内更深的大腿骨。"""
+        ctx = self._ctx()
+        ctx["leg_domains"] = {"left": {"L_Hip", "L_KneeUpper"},
+                              "right": set()}
+        hist = make_hist([(0.57, 0.70, 1.0)])
+        root = make_feature("L_Hip", parent="Pelvis", z_pct=0.69,
+                            weight_sum=1.0, weight_hist=hist)
+        self.assertFalse(
+            core.weight_gate_violated("left_thigh_bone", root, ctx))
+        inner = make_feature("L_KneeUpper", parent="L_Hip", z_pct=0.44,
+                             weight_sum=1.0, weight_hist=hist)
+        self.assertTrue(
+            core.weight_gate_violated("left_thigh_bone", inner, ctx))
+
+
+class HeightBasisTests(unittest.TestCase):
+    """身高基准必须忽略身体范围外的零权重装饰根子树。"""
+
+    def test_zero_weight_decoration_subtree_ignored(self):
+        features = {
+            "Root": make_feature("Root", head=(0, 0, 1.0), depth=0,
+                                 weight_sum=0.0),
+            "Spine": make_feature("Spine", head=(0, 0, 2.0), depth=1,
+                                  weight_sum=5.0),
+            "Head": make_feature("Head", head=(0, 0, 2.2), depth=2,
+                                 weight_sum=5.0),
+            # 零权重装饰根子树从地面伸到 3.6，远高于带权重身体顶 2.2
+            "Deco_Root": make_feature("Deco_Root", head=(0, 0, 0.0),
+                                      depth=0, weight_sum=0.0),
+            "Deco_Tip": make_feature("Deco_Tip", head=(0, 0, 3.6),
+                                     depth=1, weight_sum=0.0),
+        }
+        low, high, span = detect_mod.height_basis(features, up_axis=2)
+        self.assertAlmostEqual(high, 2.2)
+        self.assertAlmostEqual(span, high - low)
+        self.assertLess(span, 2.5)
+
+    def test_weighted_skeleton_keeps_raw_bounds(self):
+        features = {
+            "A": make_feature("A", head=(0, 0, 0.0), depth=0, weight_sum=0.0),
+            "B": make_feature("B", head=(0, 0, 2.0), depth=1, weight_sum=0.0),
+        }
+        low, high, span = detect_mod.height_basis(features, up_axis=2)
+        self.assertAlmostEqual(low, 0.0)
+        self.assertAlmostEqual(high, 2.0)
+        self.assertAlmostEqual(span, 2.0)
+
 
 class ConstraintTests(unittest.TestCase):
     def setUp(self):
@@ -352,6 +440,26 @@ class ConstraintTests(unittest.TestCase):
             self.assertEqual(weighted["A"]["bone"], "X")
         finally:
             solve_mod.field_bonus = original
+
+    def test_prefilled_seeded_into_backtrack(self):
+        """预填字段作为初始赋值进入回溯：骨视为已占用，字段不再进搜索。"""
+        candidates = {
+            "A": [{"field": "A", "bone": "X", "score": 0.90},
+                  {"field": "A", "bone": "Y", "score": 0.60}],
+            "B": [{"field": "B", "bone": "Y", "score": 0.95}],
+        }
+        features = {"X": make_feature("X"), "Y": make_feature("Y")}
+        ctx = make_ctx()
+        # 不预填时最优解是 A=X、B=Y
+        plain, _ = core._solve_backtrack(candidates, ["A", "B"], features, ctx)
+        self.assertEqual(plain["A"]["bone"], "X")
+        self.assertEqual(plain["B"]["bone"], "Y")
+        # 预填 A=Y 后：A 固定为 Y，Y 被占，B 拿不到 Y
+        prefilled = {"A": {"field": "A", "bone": "Y", "score": 0.60}}
+        seeded, _ = core._solve_backtrack(
+            candidates, ["A", "B"], features, ctx, prefilled=prefilled)
+        self.assertEqual(seeded["A"]["bone"], "Y")
+        self.assertNotIn("B", seeded)
 
     def test_mirror_rejects_same_side_pair(self):
         ctx = make_ctx(side_axis=0)
@@ -1803,6 +1911,242 @@ class FingerGeometryTests(unittest.TestCase):
         ratio, _reason = core.finger_geo_contribution(
             "left_index_1", features[index_bone], roles)
         self.assertEqual(ratio, 1.0)
+
+
+class ZeroWeightFingerSeamTests(unittest.TestCase):
+    """整条指链零权重时按接缝拓扑补回手指身份（泳池派对_菲奥娜回归）。"""
+
+    _X = {"Index": 1.05, "Middle": 1.15, "Ring": 1.25, "Pinky": 1.35}
+
+    def _seam_hand(self, weighted=("thumb", "index", "middle", "ring"),
+                   extra=()):
+        """左手五指（各 3 节）：weighted 里的手指带权重，其余整条链零权重。
+
+        extra: 附加的零权重骨链（挂在 Palm 下），每项是
+        (names, heads, bone_length)，用来模拟阿卡丽 Tag1→Tag3 这类辅助链。
+        """
+        span = 2.0
+        definitions = [
+            ("Root", None, (0.0, 0.0, 0.0)),
+            ("Waist", "Root", (0.0, 0.0, 0.5)),
+            ("Chest", "Waist", (0.0, 0.0, 1.0)),
+            ("Shoulder", "Chest", (0.5, 0.0, 1.2)),
+            ("Arm", "Shoulder", (0.8, 0.0, 1.1)),
+            ("ForeArm", "Arm", (0.95, 0.0, 1.05)),
+            ("Palm", "ForeArm", (1.0, 0.0, 1.0)),
+        ]
+        for finger, x in self._X.items():
+            for seg in (1, 2, 3):
+                definitions.append((
+                    f"{finger}{seg}", f"{finger}{seg - 1}" if seg > 1 else "Palm",
+                    (x, -0.08 * seg, 1.0 - 0.02 * seg)))
+        for seg in (1, 2, 3):
+            definitions.append((
+                f"Thumb{seg}", f"Thumb{seg - 1}" if seg > 1 else "Palm",
+                (1.0 - 0.15 * seg, -0.06 * seg, 0.95 - 0.03 * seg)))
+        extra_len = {}
+        for names, heads, bone_length in extra:
+            parent = "Palm"
+            for name, head in zip(names, heads):
+                definitions.append((name, parent, head))
+                extra_len[name] = bone_length
+                parent = name
+        parent_of = {n: p for n, p, _ in definitions}
+
+        def depth_of(name):
+            depth, current = 0, parent_of.get(name)
+            while current:
+                depth += 1
+                current = parent_of.get(current)
+            return depth
+
+        def finger_of(name):
+            if name.startswith("Thumb"):
+                return "thumb"
+            return next((f.lower() for f in self._X if name.startswith(f)), None)
+
+        features, vcount = {}, {}
+        for name, parent, head in definitions:
+            if name == "Palm":
+                length = 0.15
+            elif name in ("Root", "Waist", "Chest"):
+                length = 0.5
+            elif name in ("Shoulder", "Arm", "ForeArm"):
+                length = 0.3
+            elif name in extra_len:
+                length = extra_len[name]
+            else:
+                length = 0.06
+            finger = finger_of(name)
+            if finger is None:
+                weight = 100.0 if name == "Palm" else 0.0
+                vcount[name] = 500 if name == "Palm" else 0
+            elif finger in weighted:
+                weight = 100.0
+                vcount[name] = 100
+            else:
+                weight = 0.0
+                vcount[name] = 0
+            features[name] = make_feature(
+                name, head=head, tail=(head[0], head[1] - length, head[2]),
+                parent=parent,
+                children=[n for n, p, _ in definitions if p == name],
+                depth=depth_of(name), length=length, z_pct=head[2] / 3.2,
+                weight_sum=weight)
+        adj = {}
+        for finger in weighted:
+            root = "Thumb1" if finger == "thumb" else next(
+                f"{f}1" for f in self._X if f.lower() == finger)
+            adj[tuple(sorted(("Palm", root)))] = 100
+        return features, span, vcount, adj
+
+    def _infer(self, weighted, bounds=None, extra=()):
+        features, span, vcount, adj = self._seam_hand(weighted, extra=extra)
+        detect_mod.set_skin_seams(features, vcount, adj, bounds=bounds)
+        try:
+            roles, sides, domains = core.infer_finger_roles(
+                features, span=span, side_axis=0, up_axis=2)
+        finally:
+            detect_mod.clear_skin_seams()
+        return features, span, roles, sides, domains
+
+    @staticmethod
+    def _ctx(features, span, roles, sides, domains):
+        ctx = make_ctx(features, span=span, diagonal=span, z_min=0.0,
+                       up_axis=2, side_axis=0)
+        ctx["has_skin_weights"] = True
+        ctx["finger_roles"] = roles
+        ctx["finger_sides"] = sides
+        ctx["finger_domains"] = domains
+        return ctx
+
+    def test_zero_weight_chain_adopted_as_missing_finger(self):
+        """4 条带权指链 + 1 条零权重指链：零权重的那条仍是缺少的手指。"""
+        _f, _span, roles, sides, domains = self._infer(
+            ("thumb", "index", "middle", "ring"))
+        self.assertEqual(roles.get("Pinky1"), ("pinky", 1))
+        self.assertEqual(roles.get("Pinky2"), ("pinky", 2))
+        self.assertEqual(roles.get("Pinky3"), ("pinky", 3))
+        # 其余四指的指序不受影响
+        self.assertEqual(roles.get("Thumb1"), ("thumb", 0))
+        self.assertEqual(roles.get("Index1"), ("index", 1))
+        self.assertEqual(roles.get("Middle1"), ("middle", 1))
+        self.assertEqual(roles.get("Ring1"), ("ring", 1))
+        self.assertEqual(sides.get("Pinky1"), "left")
+        self.assertIn("Pinky1", domains.get("left", set()))
+
+    def test_all_zero_weight_hand_stays_empty(self):
+        """整只手都零权重（PMX 左小指那种）：认不出手掌，全部留空手填。"""
+        _f, _span, roles, _sides, domains = self._infer(())
+        self.assertEqual(roles, {})
+        self.assertEqual(domains, {})
+
+    def test_too_few_weighted_chains_do_not_guess(self):
+        """带权指链不足 3 条时不拿零权重链凑手指——身份没有锚点。"""
+        _f, _span, roles, _sides, _domains = self._infer(("thumb", "index"))
+        self.assertEqual(roles, {})
+
+    def test_geometry_confirmed_zero_weight_finger_passes_weight_gate(self):
+        features, span, roles, sides, domains = self._infer(
+            ("thumb", "index", "middle", "ring"))
+        ctx = self._ctx(features, span, roles, sides, domains)
+        pinky = features["Pinky1"]
+        self.assertFalse(
+            core.weight_gate_violated("left_pinky_1", pinky, ctx, features))
+        candidate = core.score_candidate("left_pinky_1", pinky, features, ctx)
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["bone"], "Pinky1")
+
+    def test_unconfirmed_or_mismatched_zero_weight_finger_still_vetoed(self):
+        """几何身份对不上（或没有推断结果）的零权重手指骨仍按原规则否决。"""
+        features, span, roles, sides, domains = self._infer(
+            ("thumb", "index", "middle", "ring"))
+        ctx = self._ctx(features, span, roles, sides, domains)
+        pinky = features["Pinky1"]
+        # 身份对不上字段：pinky 的骨不能当无名指
+        self.assertTrue(
+            core.weight_gate_violated("left_ring_1", pinky, ctx, features))
+        self.assertIsNone(
+            core.score_candidate("left_ring_1", pinky, features, ctx))
+        # 没有几何推断结果：照旧否决零权重手指骨
+        ctx_no_role = make_ctx(features, span=span, diagonal=span, z_min=0.0,
+                               up_axis=2, side_axis=0)
+        ctx_no_role["has_skin_weights"] = True
+        self.assertTrue(
+            core.weight_gate_violated("left_pinky_1", pinky, ctx_no_role, features))
+        self.assertIsNone(
+            core.score_candidate("left_pinky_1", pinky, features, ctx_no_role))
+
+    def test_helper_chains_are_not_adopted_as_missing_fingers(self):
+        """掌下零权重辅助链（长度/根距/方向不合格，如阿卡丽 Tag 链）不占空位。"""
+        extras = [
+            # Tag1→Tag3：方向平行、根距正常，但三节共 0.30（1.67 倍手指）
+            (("Tag1", "Tag2", "Tag3"),
+             ((1.10, 0.02, 0.86), (1.10, -0.04, 0.86), (1.10, -0.10, 0.86)),
+             0.10),
+            # Ghost1→Ghost3：长度、方向与手指一致，但根离指根排布 6 倍间距
+            (("Ghost1", "Ghost2", "Ghost3"),
+             ((1.10, 0.50, 0.86), (1.10, 0.44, 0.86), (1.10, 0.38, 0.86)),
+             0.06),
+            # Side1→Side3：根在指根旁、长度一致，但方向与手指垂直
+            (("Side1", "Side2", "Side3"),
+             ((1.10, -0.02, 0.98), (1.16, -0.02, 0.98), (1.22, -0.02, 0.98)),
+             0.06),
+        ]
+        _f, _span, roles, _sides, _domains = self._infer(
+            ("thumb", "index", "middle", "ring"), extra=extras)
+        # 唯一的空位仍归真零权重小指
+        self.assertEqual(roles.get("Pinky1"), ("pinky", 1))
+        self.assertEqual(roles.get("Pinky2"), ("pinky", 2))
+        self.assertEqual(roles.get("Pinky3"), ("pinky", 3))
+        self.assertEqual(roles.get("Ring1"), ("ring", 1))
+        for names, _heads, _length in extras:
+            for name in names:
+                self.assertNotIn(name, roles)
+
+    def test_zero_weight_thumb_adopted_by_outlier(self):
+        """零权重的是拇指：对四指主方向约 67° 不平行，按拇指型离群认领。"""
+        _f, _span, roles, _sides, _domains = self._infer(
+            ("index", "middle", "ring", "pinky"))
+        self.assertEqual(roles.get("Thumb1"), ("thumb", 0))
+        self.assertEqual(roles.get("Thumb2"), ("thumb", 1))
+        self.assertEqual(roles.get("Thumb3"), ("thumb", 2))
+        self.assertEqual(roles.get("Index1"), ("index", 1))
+        self.assertEqual(roles.get("Pinky1"), ("pinky", 1))
+
+    def test_zero_weight_finger_needs_skin_coverage_when_bounds_known(self):
+        """有蒙皮包围盒时：零权重指链要有带权骨的皮肤盒承托才认领。"""
+
+        def skin_boxes(cover_pinky=False):
+            boxes = {"Palm": [0.97, -0.16, 0.97, 1.03, 0.02, 1.03]}
+            for finger, x in self._X.items():
+                for seg in (1, 2, 3):
+                    head = (x, -0.08 * seg, 1.0 - 0.02 * seg)
+                    boxes[f"{finger}{seg}"] = [
+                        x - 0.02, head[1] - 0.06, head[2] - 0.02,
+                        x + 0.02, head[1], head[2] + 0.02]
+            for seg in (1, 2, 3):
+                head = (1.0 - 0.15 * seg, -0.06 * seg, 0.95 - 0.03 * seg)
+                boxes[f"Thumb{seg}"] = [
+                    head[0] - 0.02, head[1] - 0.06, head[2] - 0.02,
+                    head[0] + 0.02, head[1], head[2] + 0.02]
+            if cover_pinky:
+                # 官方漏绑权重时小指皮肤并进了邻指（R_Ring1 式皮肤盒）
+                boxes["Ring1"] = [1.18, -0.32, 0.93, 1.40, -0.04, 1.02]
+            return boxes
+
+        # 带权骨的皮肤盒谁也不盖小指位置——没有皮肤承托，不认领。
+        _f, _span, roles, _sides, _domains = self._infer(
+            ("thumb", "index", "middle", "ring"), bounds=skin_boxes())
+        self.assertNotIn("Pinky1", roles)
+        self.assertEqual(roles.get("Ring1"), ("ring", 1))
+        self.assertEqual(roles.get("Thumb1"), ("thumb", 0))
+        # 邻指皮肤盒把小指整节盖住：有皮肤承托，认领为小指。
+        _f, _span, roles, _sides, _domains = self._infer(
+            ("thumb", "index", "middle", "ring"),
+            bounds=skin_boxes(cover_pinky=True))
+        self.assertEqual(roles.get("Pinky1"), ("pinky", 1))
+        self.assertEqual(roles.get("Pinky3"), ("pinky", 3))
 
 
 class LowConfidenceTests(unittest.TestCase):

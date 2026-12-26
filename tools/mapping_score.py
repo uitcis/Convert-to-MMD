@@ -688,7 +688,8 @@ def weight_height_interval(feature):
 #
 # 手指**不在此列**：手指骨本身就是形变骨，没有权重说明这一节真的不驱动
 # 网格（实测 PMX 骨架左小指四节全为 0，右手有 334 个顶点）。这类骨保持
-# 留空由用户手填，不放行。
+# 留空由用户手填，不放行。唯一例外是被几何推断确认身份的零权重手指骨
+# （整条指链漏绑权重、指序由带权指链锚定），见 _geometry_confirmed_finger。
 _WEIGHTLESS_EXEMPT_CATEGORIES = (
     "upper_arm", "lower_arm", "thigh", "calf",
     "shoulder", "upper_body", "torso", "hip",
@@ -698,6 +699,30 @@ _WEIGHTLESS_EXEMPT_CATEGORIES = (
     # 不豁免就会被否决，只剩小腿缩放骨 / 眼皮褶去抢字段。
     "toe", "eye",
 )
+
+_FINGER_FIELD_RE = re.compile(
+    r"^(left|right)_(thumb|index|middle|ring|pinky)_(\d)$")
+
+
+def _geometry_confirmed_finger(field, feature, ctx):
+    """零权重骨是否被几何推断确认为该手指字段的那一节。
+
+    接缝法从手掌拓扑补齐的指链里可能有一整条零权重的手指（实测泳池
+    派对_菲奥娜的 R_Pinky1/2：皮肤顶点全并进了 R_Ring1）。它的身份不是
+    猜的——指序由带权指链锚定、节号从链末端推出，与字段逐项吻合。权重
+    门槛放行这一根；其余零权重手指骨（如公版 PMX 整只手都没权重）没有
+    几何身份，仍按「不放行、留空手填」处理。
+    """
+    if _category(field) != "finger":
+        return False
+    role = (ctx.get("finger_roles") or {}).get(feature.name)
+    if role is None:
+        return False
+    match = _FINGER_FIELD_RE.match(field)
+    if not match:
+        return False
+    finger, segment = role
+    return finger == match.group(2) and segment == int(match.group(3))
 
 
 def _is_parent_of_weighted_bone(feature, features):
@@ -978,6 +1003,10 @@ def weight_gate_violated(field, feature, ctx, features=None):
         #      同父的 GD Toe Scl L 上。
         # 零权重的控制骨（G Root / G COG / センター 类）不满足上述任一条件，
         # 仍按原规则否决，不会顶替主骨。
+        # 接缝法几何确认过的零权重手指骨（整条指链漏绑权重）单独放行，
+        # 见 _geometry_confirmed_finger；其余零权重手指骨照旧否决。
+        if _geometry_confirmed_finger(field, feature, ctx):
+            return False
         if (_category(field) in _WEIGHTLESS_EXEMPT_CATEGORIES
                 and (_strong_alias_hit(field, _tokens(feature.name))
                      # 躯干根骨允许用包含档（waist 这类词不进强别名，
@@ -1000,7 +1029,49 @@ def weight_gate_violated(field, feature, ctx, features=None):
         return False
     overlap = min(high, interval_high) - max(low, interval_low)
     coverage = max(0.0, overlap) / width
-    return coverage < WEIGHT_OVERLAP_MIN
+    if coverage >= WEIGHT_OVERLAP_MIN:
+        return False
+    return not _proportion_tolerant_candidate(field, feature, ctx)
+
+
+# 比例容差：Z_BANDS 是按「脚底 0、头顶 1、髋约 50%」的标准人形标定的。
+# 游戏/动画风格化骨架（长腿短躯干：青钢影/踏雪寻梅实测髋在 73%、上半身
+# 在 77%、膝在 44%，整条躯干被抬到 0.72 以上）的权重直方图区间与固定
+# 带位零重叠，但骨自身的位置仍贴着带位边缘——上半身/下半身因此被整列
+# 否决，上半身2~5 的主链推导也跟着全空（重建标准骨骼因缺「上半身」直接
+# 拒绝）。对下面两类候选，固定带位不再一票否决；脊柱链/中轴/祖先冲突
+# 等结构约束照常生效：
+#   ① 躯干/头颈骨：名称强命中该字段 + 骨自身高度仍在带位附近；
+#   ② 腿根骨（大腿字段）：腿域里的根骨（父级已不在腿域内）就是髋关节
+#      那根大腿骨（青钢影的 L_Hip 权重顶点覆盖 z 1.03~1.60 整段大腿），
+#      长腿比例下它的权重区间整体高于标准大腿带位，不能据此否决。
+PROPORTION_TOLERANT_FIELDS = frozenset((
+    "upper_body_bone", "upper_body2_bone", "upper_body3_bone",
+    "upper_body4_bone", "upper_body5_bone",
+    "neck_bone", "head_bone", "lower_body_bone", "hip_bone",
+))
+
+PROPORTION_BAND_MIN_SCORE = 0.5
+
+
+def _proportion_tolerant_candidate(field, feature, ctx):
+    """比例容差放行：见上方注释的两类候选。"""
+    category = _category(field)
+    if category == "thigh":
+        domain = (ctx.get("leg_domains") or {}).get(
+            "left" if field.startswith("left_") else "right")
+        if domain and feature.name in domain:
+            if getattr(feature, "parent", None) not in domain:
+                return True
+        return False
+    if field not in PROPORTION_TOLERANT_FIELDS:
+        return False
+    band = Z_BANDS.get(field)
+    if not band:
+        return False
+    if _band_score(band, getattr(feature, "z_pct", 0.0)) < PROPORTION_BAND_MIN_SCORE:
+        return False
+    return _strong_alias_hit(field, _tokens(feature.name))
 
 
 
@@ -1049,9 +1120,12 @@ def score_candidate(field, feature, features, ctx):
         # 2026-12-01 例外：零权重末端骨 + 同父有权重的辅助骨 = 真身。
         # 脚趾就是这种形态：G Toe L 本身零权重也没有子骨，权重全在
         # 同父的 GD Toe Scl L 上，按老规则它会被这条判成空壳骨。
+        # 另一类：接缝法几何确认过的零权重手指骨（整条指链漏绑权重），
+        # 身份由带权手指锚定，见 _geometry_confirmed_finger。
         if not (_category(field) in _WEIGHTLESS_EXEMPT_CATEGORIES
                 and _strong_alias_hit(field, _tokens(feature.name))
-                and _support_sibling_with_alias(field, feature, features)):
+                and _support_sibling_with_alias(field, feature, features)
+                or _geometry_confirmed_finger(field, feature, ctx)):
             return None
     if side is not None and category == "chest":
         coord = feature.head[ctx["side_axis"]]

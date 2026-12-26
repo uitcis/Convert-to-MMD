@@ -698,24 +698,75 @@ def _exclude_weightless_height_props(bones, up_axis, weight_sums):
     margin = (body_hi - body_lo) * _HEIGHT_OUTLIER_MARGIN
     if margin <= 0:
         return bones
-    # 只排除「高于身体顶部、且零权重」的最高一根。
+    threshold = body_hi + margin
+    # ① 整棵子树零权重、且伸到身体顶部以上的**根子树**：整棵不参与标定。
     #
-    # 为什么不排底部：脚下的根骨（Dummy_Root / Bip001 的 root）与脚趾
-    # 末端常常零权重但在身体范围内或略低，排掉它们会把 z_min 抬高，
-    # 全身归一化全错（实测 WhiteSnow 主骨架 35/35 → 35/31）。
-    # 为什么只排一根：零权重骨常成排出现（眉毛、眼睛、发梢），批量
-    # 排除会误伤合法骨（实测 Genesis 8 Female 被排除 21 根）。
-    # 为什么要求「明显高于身体顶」：头顶装饰/呆毛也在高处，但它们
-    # 紧贴身体顶部；只有属性骨（rig-properties，实测高出身体 35%
-    # 身高）才明显脱离。margin 已取 5% 身高作保守门槛。
+    # 这类是独立挂点/装饰骨架（飘在头顶的花枝、法球、武器挂点）。只排
+    # 最高一根不够——第二、第三根仍能撑大 span：踏雪寻梅的 Recall_* 花枝
+    # 从原点一路伸到身体顶上方 65%（头顶 3.63 vs 带权重头顶 2.18），
+    # 排掉最高一根后 span 仍是 3.57 而非 2.24，全身 z_pct 被压低到 60%，
+    # 首/頭/上半身/下半身的权重高度带整列被否决。
+    #
+    # 只认「根子树」：DAZ Genesis 8 的眉毛/眼睛/发梢等零权重骨挂在
+    # 带权重的 Head 下面，不是根；批量排除会把它们算丢，span 基准偏移。
+    children = {b.name: [] for b in bones}
+    roots = []
+    for bone in bones:
+        parent = bone.parent.name if bone.parent else None
+        if parent in children:
+            children[parent].append(bone.name)
+        else:
+            roots.append(bone.name)
+    by_name = {b.name: b for b in bones}
+    order = []
+    stack = list(roots)
+    while stack:
+        name = stack.pop()
+        order.append(name)
+        stack.extend(children[name])
+    subtree_weight = {}
+    subtree_top = {}
+    for name in reversed(order):
+        total = max(0.0, float(weight_sums.get(name, 0.0) or 0.0))
+        top = by_name[name].head_local[up_axis]
+        for child in children[name]:
+            total += subtree_weight[child]
+            top = max(top, subtree_top[child])
+        subtree_weight[name] = total
+        subtree_top[name] = top
+    drop = set()
+    for name in roots:
+        if subtree_weight[name] <= 0.0 and subtree_top[name] > threshold:
+            drop.update(_subtree_names(children, name))
+    # ② 兜底：仍留在范围内的最高零权重骨（如挂在带权重骨下的高挂点），
+    # 只排最高一根。为什么不排底部：脚下的根骨（Dummy_Root / Bip001
+    # 的 root）与脚趾末端常常零权重但在身体范围内或略低，排掉它们会把
+    # z_min 抬高，全身归一化全错（实测 WhiteSnow 主骨架 35/35 → 35/31）。
     above = [b for b in bones
-             if b.head_local[up_axis] > body_hi + margin
+             if b.name not in drop
+             and b.head_local[up_axis] > threshold
              and weight_sums.get(b.name, 0.0) <= 0]
-    if not above:
+    if above:
+        top = max(above, key=lambda b: b.head_local[up_axis])
+        drop.add(top.name)
+    if not drop:
         return bones
-    top = max(above, key=lambda b: b.head_local[up_axis])
-    kept = [b for b in bones if b.name != top.name]
+    kept = [b for b in bones if b.name not in drop]
     return kept if len(kept) >= 12 else bones
+
+
+def _subtree_names(children, root):
+    """子树内全部骨名（含根）。"""
+    names = [root]
+    seen = {root}
+    index = 0
+    while index < len(names):
+        for child in children.get(names[index], ()):
+            if child not in seen:
+                seen.add(child)
+                names.append(child)
+        index += 1
+    return names
 
 
 def build_features(armature):

@@ -392,8 +392,18 @@ def _descendants(features, root_name):
 
 # ---------------------------------------------------------------- 求解
 
-def _solve_backtrack(candidates, field_order, features, ctx):
-    """DFS，目标 = 总分 + 字段奖励 + 优先级奖励（可补全字段为低优先级）。"""
+def _solve_backtrack(candidates, field_order, features, ctx, prefilled=None):
+    """DFS，目标 = 总分 + 字段奖励 + 优先级奖励（可补全字段为低优先级）。
+
+    prefilled：已经确定归属的字段（几何推断出的手指骨）。这些字段直接
+    作为初始赋值进入搜索，不再进 order 分支——它们的骨视为已占用。
+    原先是「先照常搜、算完再覆盖」，导致预填字段在 DFS 里仍各有 6 个
+    候选、连同未预填的手指末节字段指数爆炸（实测 Riot 系 GLB：54 个
+    字段里 20 个预填手指 + 10 个末节字段在 index 27 后 6^n 展开，20 万
+    节点预算在 index 43 耗尽，后面的最优解根本搜不到）。
+    """
+    base = dict(prefilled or {})
+    base_used = frozenset(c["bone"] for c in base.values())
     # 求解顺序：先按解剖层级「从中心到末端」推进（中心 → 躯干 → 上肢
     # → 手/手指 → 下肢 → 脚），同层级内再按候选分从高到低。
     #
@@ -439,7 +449,7 @@ def _solve_backtrack(candidates, field_order, features, ctx):
     # （DashBikini_Bottom）也会跑满 200k 节点上限。
     # 顺带把空字段剔出 order：它们无论如何都填不上，留在搜索路径上
     # 只是白白增加 2^空字段数 的节点深度。
-    order = [f for f in order if candidates.get(f)]
+    order = [f for f in order if candidates.get(f) and f not in base]
     count = len(order)
     gains = []
     for field in order:
@@ -474,8 +484,8 @@ def _solve_backtrack(candidates, field_order, features, ctx):
 
     # 先按同一顺序求一个贪心解当保底下界：搜索被节点上限截断时也有结果，
     # 且强下界能让后续剪枝提前生效。
-    greedy = {}
-    greedy_used = set()
+    greedy = dict(base)
+    greedy_used = set(base_used)
     for field in order:
         for candidate in candidates.get(field, []):
             bone = candidate["bone"]
@@ -558,7 +568,7 @@ def _solve_backtrack(candidates, field_order, features, ctx):
             used.remove(bone)
         dfs(index + 1, assignments, used, total)  # 允许留空
 
-    dfs(0, {}, set(), (0.0, 0.0, 0.0, 0.0))
+    dfs(0, dict(base), set(base_used), tier_vector(base))
     return best_assignment, nodes[0]
 
 
@@ -1305,9 +1315,10 @@ def solve(field_order, features, span, diagonal, z_min, up_axis, side_axis,
     # 上半身2~5 不参与回溯（只走拓扑推导），避免抢走真实骨
     match_fields = [f for f in field_order if f not in NO_AUTO_MATCH_FIELDS]
     assignments, nodes = _solve_backtrack(candidates, match_fields, features,
-                                          ctx)
+                                          ctx, prefilled=prefilled)
     assignments = dict(assignments)
-    # 预填的手指覆盖回溯结果（回溯可能给同一字段选了别的骨）
+    # 预填的手指兜底覆盖回溯结果（正常情况下已作为初始赋值传入，
+    # 这里的覆盖只在异常路径生效）
     for field, candidate in prefilled.items():
         bone = candidate["bone"]
         # 若回溯把这根骨分给了别的字段，把那个字段腾出来

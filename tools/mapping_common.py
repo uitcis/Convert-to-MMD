@@ -539,8 +539,12 @@ ALIAS_TOKENS = {
     "right_lower_arm_bone": [("forearm",), ("lowerarm",), ("elbow",)],
     "left_hand_bone": [("hand",), ("wrist",)],
     "right_hand_bone": [("hand",), ("wrist",)],
-    "left_thigh_bone": [("thigh",), ("upleg",), ("upperleg",)],
-    "right_thigh_bone": [("thigh",), ("upleg",), ("upperleg",)],
+    # hip 同时是大腿骨的常见写法（Riot/League 系 L_Hip/R_Hip 即腿根，
+    # 预设表里本来就有 LeftHip / Bip01 L Hip 的正牌大腿写法）。
+    # 放进 AMBIGUOUS_PRIMARY 归 hip_bone 后，裸词 Hip 仍给腰 0.40，
+    # 腿字段只拿带侧别形式（L_Hip / Hip_L / LeftHip）的精确档。
+    "left_thigh_bone": [("thigh",), ("upleg",), ("upperleg",), ("hip",)],
+    "right_thigh_bone": [("thigh",), ("upleg",), ("upperleg",), ("hip",)],
     "left_calf_bone": [("calf",), ("shin",), ("lowerleg",), ("knee",)],
     "right_calf_bone": [("calf",), ("shin",), ("lowerleg",), ("knee",)],
     "left_foot_bone": [("foot",), ("ankle",)],
@@ -673,6 +677,9 @@ AMBIGUOUS_PRIMARY = {
     "chest": "upper_body2_bone",
     "hips": "lower_body_bone",     # 下半身是腿链父级，断了损失更大
     "pelvis": "lower_body_bone",
+    # hip 裸词归腰（hip_bone 原有精确档不变），大腿字段靠带侧别形式
+    # （L_Hip/Hip_L/LeftHip）拿精确档——见 ALIAS_TOKENS 里 thigh 的说明。
+    "hip": "hip_bone",
     "root": "all_parents_bone",
     "spine": "upper_body_bone",
     "upperchest": "upper_body3_bone",
